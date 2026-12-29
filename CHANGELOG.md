@@ -4,6 +4,19 @@
 
 ---
 
+## [v2.2-ablation-shetland] - 2026-12-29（地质上下文特征消融与 `SHETLAND GP.` 局部砂岩漏判研究）
+
+> **边界说明**：不新增机器学习算法、不调参、不重新训练 `A`/`E` 基准模型；严格复用 V2.1.1 监督特征表、五折井划分与已存 `A`/`E` OOF，仅新增训练 `B`/`C`/`D`。所有产物独立存放于 `data/processed/v2_2/` 与 `figures/v2_2/`，完整保留 V1.0 与 V2.1.1 历史成果。详见 [docs/v2_2_ablation_and_shetland_report.md](docs/v2_2_ablation_and_shetland_report.md)。
+
+### 新增（Added）
+- `src/config.py`：新增 V2.2 独立输出路径常量（`V2_2_RESULTS_DIR`、`V2_2_FIGURES_DIR`、`V2_2_MODELS_DIR`、`V2_2_OOF_PATH`）。
+- `src/ablation_v2_2.py`：受控五组特征消融与专项审计脚本（复用 `A` Raw 10 维与 `E` Geo 28 维，仅新增训练 `B` 15 维、`C` 22 维、`D` 27 维；保证 `E \ D == {"GROUP_CODE"}`），持久化 `oof_ablation_v2_2.parquet`、15 个 `B`/`C`/`D` 模型包、逐类/逐井/逐地层群 CSV、四口径 `SHETLAND GP.` 砂岩二分类混淆矩阵、34 口含砂井对比及 4 口重点井深度异常 JSON；总运行耗时 `133.49 s`。
+- `src/plotting_v2_2.py`：生成 9 张 V2.2 专题研究图件（`figures/v2_2/01..09.png`），包括消融主/辅指标对比、12 类岩性 F1 热力图、地层群×岩性组成热力图、`SHETLAND` Recall–FPR 权衡、34 口含砂井拆解、`25/10-10`/`34/12-1`/`15/9-14` 三口典型井 10 道综合诊断图及前 12 大地层群 `D → E` 变化图（已视觉核查并修正 `01`、`03`、`04` 标注细节）。
+- `tests/test_v2_2_ablation.py`：新增 4 项自动化测试（特征组隔离、非 `SHETLAND` 行剔除、辅助分解 F1 手算核验、落盘 OOF/模型/9 图完整性），全套回归测试 **`25 passed, 1 warning in 15.05s`**。
+- `docs/v2_2_ablation_and_shetland_report.md`：完整中文专项研究报告（严格区分观测事实、研究假设、控制变量证据、可能机理解释、未证实原因与方法局限）。
+
+---
+
 ## [v2.1.1-cache-patch] - 2026-12-29（训练前最后一次缓存与完整性补丁）
 
 > **边界说明**：未进行大规模重构、未增加新机器学习算法、未启动 118 口井全量训练。仅修复真实复现的缓存误用、数据指纹覆盖不足与产物完整性检测问题，并将正式 V2 输出隔离至独立目录 `data/processed/v2_1_1/`。详见 [docs/v2_1_1_patch_report.md](docs/v2_1_1_patch_report.md)。

@@ -138,6 +138,11 @@ UNKNOWN_GROUP_CODE: float = -1.0
 # Official V2.1.1 outputs live in a fresh dedicated directory; V1 caches stay untouched.
 V2_RESULTS_DIR: Path = PROCESSED_DIR / "v2_1_1"
 V2_FIGURES_DIR: Path = FIGURES_DIR / "v2_1_1"
+# V2.2 ablation & SHETLAND study outputs (isolated — never overwrite V1 or V2.1.1)
+V2_2_RESULTS_DIR: Path = PROCESSED_DIR / "v2_2"
+V2_2_FIGURES_DIR: Path = FIGURES_DIR / "v2_2"
+V2_2_MODELS_DIR: Path = V2_2_RESULTS_DIR / "models_v2_2"
+V2_2_OOF_PATH: Path = V2_2_RESULTS_DIR / "oof_ablation_v2_2.parquet"
 CV_WELL_SPLITS_PATH: Path = V2_RESULTS_DIR / "cv_well_splits_v2.csv"
 PHASE3_V1_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results.pkl"
 PHASE3_V2_CACHE_PATH: Path = V2_RESULTS_DIR / "phase3_results_v2.pkl"
