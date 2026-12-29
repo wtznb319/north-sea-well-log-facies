@@ -1292,3 +1292,424 @@ def plot_block_15_9_heterogeneity(
     _save_if_requested(fig, save_path)
     return fig
 
+
+def plot_model_benchmark_and_leakage(
+    leakage_df: pd.DataFrame,
+    benchmark_df: pd.DataFrame,
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Create a 1x2 figure illustrating random-split data leakage and 4-model blind-well CV."""
+    configure_matplotlib_style()
+    fig, axes = plt.subplots(1, 2, figsize=(16.2, 6.4))
+    fig.subplots_adjust(wspace=0.24, top=0.82, bottom=0.17)
+    fig.suptitle(
+        "岩相智能识别防数据泄露验证与 118 口井 5 折盲井交叉验证对比",
+        fontsize=15,
+        fontweight="bold",
+        y=0.95,
+    )
+
+    # ---- Panel (a): Leakage Audit ----
+    ax = axes[0]
+    metrics = ["accuracy", "weighted_f1", "macro_f1", "sandstone_f1"]
+    m_labels = ["Accuracy\n(准确率)", "Weighted-F1\n(加权F1)", "Macro-F1\n(宏平均F1)", "Sandstone-F1\n(砂岩F1)"]
+    x = np.arange(len(metrics))
+    w = 0.35
+    naive = leakage_df.iloc[0]
+    blind = leakage_df.iloc[1]
+    b1 = ax.bar(x - w / 2, [naive[m] * 100 for m in metrics], width=w, color="#E74C3C", edgecolor="#78281F", lw=0.7, label="随机 5 折 (同井泄露)")
+    b2 = ax.bar(x + w / 2, [blind[m] * 100 for m in metrics], width=w, color="#2980B9", edgecolor="#1B4F72", lw=0.7, label="按井分组 5 折 (严格盲井)")
+    for i in range(len(metrics)):
+        v1, v2 = naive[metrics[i]] * 100, blind[metrics[i]] * 100
+        ax.text(x[i] - w / 2, v1 + 1.3, f"{v1:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#922B21")
+        ax.text(x[i] + w / 2, v2 + 1.3, f"{v2:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#1B4F72")
+    acc_gap = (naive["accuracy"] - blind["accuracy"]) * 100
+    mac_gap = (naive["macro_f1"] - blind["macro_f1"]) * 100
+    ax.annotate(
+        f"虚高幻觉!\nAccuracy +{acc_gap:.1f}%\nMacro-F1 +{mac_gap:.1f}%",
+        xy=(x[2] - w / 2, naive["macro_f1"] * 100 + 8),
+        xytext=(x[2] + 0.35, 92),
+        ha="center",
+        fontsize=8.2,
+        fontweight="bold",
+        color="#922B21",
+        bbox={"boxstyle": "round,pad=0.28", "facecolor": "#FDEDEC", "edgecolor": "#C0392B", "lw": 0.9},
+        arrowprops={"arrowstyle": "->", "color": "#C0392B", "lw": 1.0},
+    )
+    ax.set_xticks(x)
+    ax.set_xticklabels(m_labels, fontsize=9.0, fontweight="bold")
+    ax.set_ylim(0, 114)
+    ax.set_ylabel("得分 (%)", fontsize=10)
+    ax.set_title("(a) 数据泄露警示：随机划分 vs 按井盲测", fontsize=11.5, fontweight="bold", pad=10)
+    ax.legend(loc="lower left", fontsize=8.4)
+
+    # ---- Panel (b): 4-Model Blind-Well CV Benchmark ----
+    ax = axes[1]
+    xm = np.arange(len(benchmark_df))
+    w3 = 0.25
+    wf1 = benchmark_df["weighted_f1"].to_numpy() * 100
+    sf1 = benchmark_df["sandstone_f1"].to_numpy() * 100
+    mf1 = benchmark_df["macro_f1"].to_numpy() * 100
+    pen = benchmark_df["mean_penalty"].to_numpy()
+
+    ax.bar(xm - w3, wf1, width=w3, color="#2E86C1", edgecolor="#1B4F72", lw=0.6, label="Weighted-F1")
+    ax.bar(xm, sf1, width=w3, color="#F4D03F", edgecolor="#9A7D0A", lw=0.6, label="Sandstone-F1 (砂岩)")
+    ax.bar(xm + w3, mf1, width=w3, color="#27AE60", edgecolor="#186A3B", lw=0.6, label="Macro-F1 (12类均权)")
+    for i in range(len(benchmark_df)):
+        ax.text(xm[i] - w3, wf1[i] + 1.1, f"{wf1[i]:.1f}", ha="center", va="bottom", fontsize=7.0, color="#1B4F72", fontweight="bold")
+        ax.text(xm[i], sf1[i] + 1.1, f"{sf1[i]:.1f}", ha="center", va="bottom", fontsize=7.0, color="#7D6608", fontweight="bold")
+        ax.text(xm[i] + w3, mf1[i] + 1.1, f"{mf1[i]:.1f}", ha="center", va="bottom", fontsize=7.0, color="#186A3B", fontweight="bold")
+        ax.text(
+            xm[i],
+            max(wf1[i], sf1[i], mf1[i]) + 9.0,
+            f"惩罚代价\n{pen[i]:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=7.3,
+            fontweight="bold",
+            color="#641E16",
+            bbox={"boxstyle": "round,pad=0.18", "facecolor": "#FEF5E7", "edgecolor": "#CA6F1E", "lw": 0.6},
+        )
+    ax.set_xticks(xm)
+    ax.set_xticklabels(benchmark_df["model"].tolist(), fontsize=8.4, fontweight="bold")
+    ax.set_ylim(0, 108)
+    ax.set_ylabel("得分 (%)", fontsize=10)
+    ax.set_title("(b) 118 口井 5 折盲井模型性能（附 FORCE 平均惩罚代价 ↓）", fontsize=11.5, fontweight="bold", pad=10)
+    ax.legend(loc="lower right", fontsize=8.2)
+
+    _save_if_requested(fig, save_path)
+    return fig
+
+
+def plot_confusion_and_penalty_matrix(
+    conf_matrix: np.ndarray,
+    error_pairs_df: pd.DataFrame,
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Plot row-normalized 12-class blind confusion matrix and Top 10 penalty error pairs."""
+    from src.modeling import SCORING_CODE_ORDER
+
+    configure_matplotlib_style()
+    fig, axes = plt.subplots(1, 2, figsize=(17.2, 7.2), gridspec_kw={"width_ratios": [1.15, 1.0], "wspace": 0.34})
+    fig.subplots_adjust(left=0.08, right=0.97, top=0.84, bottom=0.16)
+    fig.suptitle(
+        "XGBoost (+地质上下文) 全量 118 口井盲测混淆矩阵与惩罚代价分解",
+        fontsize=15,
+        fontweight="bold",
+        y=0.955,
+    )
+
+    # ---- Panel (a): Row-Normalized Confusion Matrix ----
+    ax = axes[0]
+    row_sums = np.maximum(conf_matrix.sum(axis=1, keepdims=True), 1)
+    cm_pct = conf_matrix / row_sums * 100.0
+    im = ax.imshow(cm_pct, cmap="Blues", vmin=0, vmax=100, aspect="auto")
+    cbar = fig.colorbar(im, ax=ax, fraction=0.045, pad=0.025)
+    cbar.set_label("行归一化召回率 (%)", fontsize=9)
+
+    cn_names = [LITHOLOGY_INFO[c]["cn"] for c in SCORING_CODE_ORDER]
+    ax.set_xticks(range(12))
+    ax.set_yticks(range(12))
+    ax.set_xticklabels(cn_names, rotation=40, ha="right", fontsize=8.2)
+    ax.set_yticklabels(cn_names, fontsize=8.2)
+    ax.set_xlabel("预测岩相 (Predicted)", fontsize=10, fontweight="bold")
+    ax.set_ylabel("人工标定真实岩相 (True)", fontsize=10, fontweight="bold")
+    ax.set_title("(a) 12 类岩相盲测归一化混淆矩阵 (%)", fontsize=11.5, fontweight="bold", pad=10)
+    ax.grid(False)
+    for i in range(12):
+        for j in range(12):
+            v = cm_pct[i, j]
+            if v >= 1.0:
+                ax.text(
+                    j,
+                    i,
+                    f"{v:.0f}" if v >= 10 else f"{v:.1f}",
+                    ha="center",
+                    va="center",
+                    fontsize=6.8,
+                    fontweight="bold" if i == j else "normal",
+                    color="white" if v > 52 else "#1B2631",
+                )
+
+    # ---- Panel (b): Top 10 Penalty Cost Contributors ----
+    ax = axes[1]
+    top10 = error_pairs_df.head(10).iloc[::-1].reset_index(drop=True)
+    pair_labels = [f"{r['true_cn']} → {r['pred_cn']}" for _, r in top10.iterrows()]
+    shares = top10["cost_share_pct"].to_numpy()
+    colors = [LITHOLOGY_INFO[int(r["true_code"])]["color"] for _, r in top10.iterrows()]
+    bars = ax.barh(range(len(top10)), shares, color=colors, edgecolor="#34495E", linewidth=0.6)
+    max_s = float(shares.max()) if len(shares) else 10.0
+    ax.set_xlim(0, max_s * 1.48)
+    ax.set_yticks(range(len(top10)))
+    ax.set_yticklabels(pair_labels, fontsize=9.0, fontweight="bold")
+    for bar, (_, r) in zip(bars, top10.iterrows()):
+        ax.text(
+            bar.get_width() + max_s * 0.02,
+            bar.get_y() + bar.get_height() / 2,
+            f"{r['cost_share_pct']:.1f}% ({int(r['count']):,} 点, 权={r['unit_penalty']:.2g})",
+            va="center",
+            fontsize=7.8,
+            color="#2C3E50",
+        )
+    ax.set_xlabel("占总地质惩罚代价比例 (%)", fontsize=10)
+    ax.set_title("(b) Top 10 误判类型对总惩罚代价的贡献", fontsize=11.5, fontweight="bold", pad=10)
+
+    _save_if_requested(fig, save_path)
+    return fig
+
+
+def plot_shap_feature_importance(
+    shap_global_df: pd.DataFrame,
+    shap_sand_df: pd.DataFrame,
+    shap_lime_df: pd.DataFrame,
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Plot stacked global TreeSHAP feature importance and Sandstone vs Limestone drivers."""
+    configure_matplotlib_style()
+    fig, axes = plt.subplots(1, 2, figsize=(16.8, 7.0), gridspec_kw={"width_ratios": [1.15, 1.0], "wspace": 0.36})
+    fig.subplots_adjust(left=0.145, right=0.97, top=0.83, bottom=0.14)
+    fig.suptitle(
+        "盲井 XGBoost 模型 TreeSHAP 岩石物理可解释性分析",
+        fontsize=15,
+        fontweight="bold",
+        y=0.95,
+    )
+
+    # ---- Panel (a): Global Stacked Mean |SHAP| Top 15 ----
+    ax = axes[0]
+    top15 = shap_global_df.head(15).iloc[::-1].reset_index(drop=True)
+    y = np.arange(len(top15))
+    bucket_cols = [
+        ("砂岩 (Sandstone)", "#F4D03F"),
+        ("砂泥互层 (Sand/Shale)", "#C5B358"),
+        ("泥页岩 (Shale)", "#7F8C8D"),
+        ("碳酸盐岩 (Carbonates)", "#2980B9"),
+        ("其他 (Other)", "#E67E22"),
+    ]
+    left = np.zeros(len(top15))
+    for bcol, bcolor in bucket_cols:
+        vals = top15[bcol].to_numpy(dtype=float)
+        ax.barh(y, vals, left=left, color=bcolor, edgecolor="white", linewidth=0.3, label=bcol)
+        left += vals
+    ax.set_yticks(y)
+    ax.set_yticklabels(top15["label"].tolist(), fontsize=8.4)
+    ax.set_xlabel("平均 |SHAP| 贡献度（按岩相类累加）", fontsize=9.8)
+    ax.set_title("(a) 全局关键特征重要度 Top 15（按岩相类分解）", fontsize=11.4, fontweight="bold", pad=10)
+    ax.legend(loc="lower right", fontsize=7.6)
+
+    # ---- Panel (b): Sandstone vs Limestone Driver Comparison ----
+    ax = axes[1]
+    union_feats = list(dict.fromkeys(list(shap_sand_df["feature"].head(7)) + list(shap_lime_df["feature"].head(7))))[:11]
+    s_map = shap_sand_df.set_index("feature")["mean_abs_shap"].to_dict()
+    l_map = shap_lime_df.set_index("feature")["mean_abs_shap"].to_dict()
+    lbl_map = shap_sand_df.set_index("feature")["label"].to_dict()
+    union_feats = sorted(union_feats, key=lambda f: s_map.get(f, 0.0) + l_map.get(f, 0.0))
+
+    ys = np.arange(len(union_feats))
+    h = 0.37
+    ax.barh(ys + h / 2, [s_map.get(f, 0.0) for f in union_feats], height=h, color="#F4D03F", edgecolor="#9A7D0A", lw=0.6, label="砂岩判别 (Sandstone)")
+    ax.barh(ys - h / 2, [l_map.get(f, 0.0) for f in union_feats], height=h, color="#2980B9", edgecolor="#1B4F72", lw=0.6, label="灰岩判别 (Limestone)")
+    ax.set_yticks(ys)
+    ax.set_yticklabels([lbl_map.get(f, f) for f in union_feats], fontsize=8.2)
+    ax.set_xlabel("单类平均 |SHAP| 贡献度", fontsize=9.8)
+    ax.set_title("(b) 储层与碳酸盐岩驱动因子对比（砂岩 vs 灰岩）", fontsize=11.4, fontweight="bold", pad=10)
+    ax.legend(loc="lower right", fontsize=8.2)
+
+    _save_if_requested(fig, save_path)
+    return fig
+
+
+def plot_blind_well_error_audit(
+    blind_w14_df: pd.DataFrame,
+    group_tops: pd.DataFrame,
+    well_id: str = "15/9-14",
+    depth_range: tuple[float, float] = (2350.0, 3576.0),
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Create a 7-track blind-well diagnostic log comparing true vs XGBoost lithofacies."""
+    configure_matplotlib_style()
+    df = blind_w14_df.sort_values("DEPTH_MD").copy()
+    df = df[(df["DEPTH_MD"] >= depth_range[0]) & (df["DEPTH_MD"] <= depth_range[1])].copy()
+    df = df.dropna(subset=["DEPTH_MD"]).reset_index(drop=True)
+
+    d_min, d_max = float(df["DEPTH_MD"].min()), float(df["DEPTH_MD"].max())
+    depth = df["DEPTH_MD"].to_numpy(dtype=float)
+
+    fig, axes = plt.subplots(
+        1,
+        7,
+        figsize=(17.0, 11.8),
+        sharey=True,
+        gridspec_kw={"width_ratios": [1.15, 1.25, 1.15, 0.56, 0.56, 0.44, 0.85], "wspace": 0.16},
+    )
+    fig.subplots_adjust(left=0.055, right=0.985, top=0.81, bottom=0.11)
+    fig.suptitle(
+        f"盲井诊断审计：{well_id} 专家岩相 vs 盲测 XGBoost 预测（训练阶段完全未见该井）",
+        fontsize=15,
+        fontweight="bold",
+        y=0.96,
+    )
+
+    # Track 1: GR
+    ax1 = axes[0]
+    ax1.set_xlim(0, 150)
+    ax1.set_xticks([0, 50, 100, 150])
+    ax1.xaxis.set_label_position("top")
+    ax1.xaxis.tick_top()
+    ax1.set_xlabel("GR (API)", color="#1E8449", fontsize=8.5, fontweight="bold", labelpad=4)
+    ax1.tick_params(axis="x", colors="#1E8449", labelsize=7.2)
+    gr = df["GR"].to_numpy(dtype=float)
+    ax1.plot(gr, depth, color="#1E8449", lw=0.72)
+    ax1.fill_betweenx(depth, gr, 75.0, where=(gr <= 75.0), color="#F9E79F", alpha=0.55, interpolate=True)
+    ax1.fill_betweenx(depth, 75.0, gr, where=(gr > 75.0), color="#BDC3C7", alpha=0.45, interpolate=True)
+    ax1.set_ylabel("测深 MD (m)", fontsize=10.5, fontweight="bold")
+    ax1.set_ylim(d_max, d_min)
+
+    # Track 2: RHOB & NPHI
+    ax2 = axes[1]
+    ax2.set_xlim(1.95, 2.95)
+    ax2.set_xticks([2.0, 2.25, 2.5, 2.75])
+    ax2.xaxis.set_label_position("top")
+    ax2.xaxis.tick_top()
+    ax2.set_xlabel("RHOB (g/cm³)", color="#CB4335", fontsize=8.5, fontweight="bold", labelpad=4)
+    ax2.tick_params(axis="x", colors="#CB4335", labelsize=7.0)
+    rhob = df["RHOB"].to_numpy(dtype=float)
+    ax2.plot(rhob, depth, color="#CB4335", lw=0.72)
+    ax2_n = _style_top_axis(ax2, "NPHI (v/v)", "#2471A3", 28, (0.45, -0.15), [0.4, 0.25, 0.1, -0.05])
+    ax2_n.tick_params(axis="x", colors="#2471A3", labelsize=7.0)
+    nphi = df["NPHI"].to_numpy(dtype=float)
+    ax2_n.plot(nphi, depth, color="#2471A3", lw=0.65, ls="--", alpha=0.9)
+    nphi_scaled = 2.95 - (nphi + 0.15) / 0.60
+    ok = np.isfinite(rhob) & np.isfinite(nphi_scaled)
+    ax2.fill_betweenx(depth, rhob, nphi_scaled, where=(ok & (rhob < nphi_scaled)), color="#F7DC6F", alpha=0.55, interpolate=True)
+    ax2.fill_betweenx(depth, nphi_scaled, rhob, where=(ok & (rhob > nphi_scaled)), color="#D5DBDB", alpha=0.45, interpolate=True)
+
+    # Track 3: DTC & cleaned PEF
+    ax3 = axes[2]
+    ax3.set_xlim(140, 40)
+    ax3.set_xticks([140, 110, 80, 50])
+    ax3.xaxis.set_label_position("top")
+    ax3.xaxis.tick_top()
+    ax3.set_xlabel("DTC (μs/ft)", color="#7D3C98", fontsize=8.5, fontweight="bold", labelpad=4)
+    ax3.tick_params(axis="x", colors="#7D3C98", labelsize=7.0)
+    ax3.plot(df["DTC"].to_numpy(dtype=float), depth, color="#7D3C98", lw=0.72)
+    if df["PEF"].notna().any():
+        ax3_p = _style_top_axis(ax3, "PEF 清洗后 (b/e)", "#D35400", 28, (0, 10), [0, 2.5, 5, 7.5, 10])
+        ax3_p.tick_params(axis="x", colors="#D35400", labelsize=7.0)
+        ax3_p.plot(df["PEF"].to_numpy(dtype=float), depth, color="#D35400", lw=0.62, ls="--", alpha=0.85)
+
+    # Raster helper for ribbon tracks
+    n_grid = 1800
+    g_depths = np.linspace(d_min, d_max, n_grid)
+    idx = np.clip(np.searchsorted(depth, g_depths, side="left"), 0, len(depth) - 1)
+    present_codes: set[int] = set()
+
+    def _draw_lith_track(ax_t: plt.Axes, col_name: str, title: str) -> None:
+        ax_t.set_xlim(0, 1)
+        ax_t.set_xticks([])
+        ax_t.xaxis.set_label_position("top")
+        ax_t.set_xlabel(title, fontsize=8.3, fontweight="bold", labelpad=6)
+        ax_t.grid(False)
+        arr = df[col_name].to_numpy(dtype=float)[idx]
+        rgb = np.ones((n_grid, 1, 3), dtype=float)
+        for r, cv in enumerate(arr):
+            if np.isfinite(cv):
+                ci = int(round(cv))
+                if ci in LITHOLOGY_INFO:
+                    rgb[r, 0, :] = mcolors.to_rgb(LITHOLOGY_INFO[ci]["color"])
+                    present_codes.add(ci)
+        ax_t.imshow(rgb, aspect="auto", extent=[0, 1, d_max, d_min], interpolation="nearest")
+
+    _draw_lith_track(axes[3], "LITHOLOGY_CODE", "专家岩相\nTrue")
+    _draw_lith_track(axes[4], "PRED_CODE_GEO", "盲井预测\nXGB-Geo")
+
+    # Track 6: Error / Penalty Severity Strip
+    ax6 = axes[5]
+    ax6.set_xlim(0, 1)
+    ax6.set_xticks([])
+    ax6.xaxis.set_label_position("top")
+    ax6.set_xlabel("正误审计\nError", fontsize=8.1, fontweight="bold", labelpad=6)
+    ax6.grid(False)
+    costs = df["PENALTY_COST"].to_numpy(dtype=float)[idx]
+    err_rgb = np.ones((n_grid, 1, 3), dtype=float)
+    for r, cval in enumerate(costs):
+        if cval == 0:
+            err_rgb[r, 0, :] = mcolors.to_rgb("#ABEBC6")
+        elif cval <= 2.5:
+            err_rgb[r, 0, :] = mcolors.to_rgb("#F5B041")
+        else:
+            err_rgb[r, 0, :] = mcolors.to_rgb("#E74C3C")
+    ax6.imshow(err_rgb, aspect="auto", extent=[0, 1, d_max, d_min], interpolation="nearest")
+
+    # Track 7: NPD Group + Geological Callouts
+    ax7 = axes[6]
+    ax7.set_xlim(0, 1)
+    ax7.set_xticks([])
+    ax7.xaxis.set_label_position("top")
+    ax7.set_xlabel("地层群\nNPD Group", fontsize=8.3, fontweight="bold", labelpad=6)
+    ax7.grid(False)
+    pastel = ["#EBF5FB", "#FEF9E7", "#E8F8F5", "#F5EEF8", "#FDEDEC", "#EAEDED"]
+    wt = (
+        group_tops[group_tops["WELL"] == well_id]
+        .dropna(subset=["MD"])
+        .sort_values("MD")
+        .drop_duplicates(subset=["MD"], keep="last")
+        .reset_index(drop=True)
+    )
+    k = 0
+    for i in range(len(wt)):
+        t_md = float(wt.loc[i, "MD"])
+        b_md = float(wt.loc[i + 1, "MD"]) if i + 1 < len(wt) else max(d_max, t_md)
+        lo, hi = max(t_md, d_min), min(b_md, d_max)
+        if hi > lo:
+            gname = str(wt.loc[i, "GROUP_NAME"]).replace(" GP.", "").strip()
+            ax7.axhspan(lo, hi, facecolor=pastel[k % len(pastel)], edgecolor="#5D6D7E", lw=0.7)
+            if (hi - lo) / max(d_max - d_min, 1.0) >= 0.032:
+                ax7.text(0.5, (lo + hi) / 2.0, gname, ha="center", va="center", fontsize=6.9, fontweight="bold", color="#1B2631")
+            if d_min <= t_md <= d_max:
+                for ax_t in axes[:6]:
+                    ax_t.axhline(t_md, color="#2C3E50", lw=0.75, ls="--", alpha=0.55)
+            k += 1
+
+    # Add callouts on Track 6 for interpretability
+    ax6.annotate(
+        "碳酸盐岩\n基本攻克",
+        xy=(0.5, 2930),
+        xytext=(0.5, 2820),
+        ha="center",
+        fontsize=6.5,
+        fontweight="bold",
+        color="#186A3B",
+        bbox={"boxstyle": "round,pad=0.16", "facecolor": "white", "alpha": 0.90, "edgecolor": "#1E8449", "lw": 0.6},
+        arrowprops={"arrowstyle": "->", "color": "#1E8449", "lw": 0.8},
+    )
+    ax6.annotate(
+        "薄互层过渡\n主要误判带",
+        xy=(0.5, 3380),
+        xytext=(0.5, 3490),
+        ha="center",
+        fontsize=6.5,
+        fontweight="bold",
+        color="#935116",
+        bbox={"boxstyle": "round,pad=0.16", "facecolor": "white", "alpha": 0.90, "edgecolor": "#CA6F1E", "lw": 0.6},
+        arrowprops={"arrowstyle": "->", "color": "#CA6F1E", "lw": 0.8},
+    )
+
+    for a in axes[1:]:
+        a.tick_params(axis="y", left=False)
+
+    legend_codes = [c for c in LITHOLOGY_ORDER if c in present_codes]
+    patches = [
+        mpatches.Patch(facecolor=LITHOLOGY_INFO[c]["color"], edgecolor="#34495E", lw=0.5, label=LITHOLOGY_INFO[c]["cn"])
+        for c in legend_codes
+    ] + [
+        mpatches.Patch(facecolor="#ABEBC6", edgecolor="#1E8449", lw=0.5, label="预测正确 (cost=0)"),
+        mpatches.Patch(facecolor="#F5B041", edgecolor="#935116", lw=0.5, label="轻微误判 (0<cost≤2.5)"),
+        mpatches.Patch(facecolor="#E74C3C", edgecolor="#78281F", lw=0.5, label="严重误判 (cost>2.5)"),
+    ]
+    fig.legend(handles=patches, loc="lower center", bbox_to_anchor=(0.52, 0.015), ncol=6, fontsize=8.4)
+
+    _save_if_requested(fig, save_path)
+    return fig
+
+
