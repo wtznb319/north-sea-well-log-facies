@@ -25,8 +25,8 @@
 | :--- | :--- | :--- |
 | **阶段 0：项目搭台** | 搭建 Python 3.12 (`uv`) 环境、初始化仓库结构、接入并校验 FORCE 2020 官方数据集 | [x] 已完成 |
 | **阶段 1：数据质控与成图** | 读取真实 `.las` 文件，统计曲线缺失与岩相分布，绘制单井综合测井柱状图与交会图 | [x] 已完成 |
-| **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [ ] 下一步 |
-| **阶段 3：智能岩相识别与误差分析** | 按井交叉验证（GroupKFold），训练 RF/XGBoost，基于 SHAP 与地质原理解析误判 | [ ] 待开始 |
+| **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [x] 已完成 |
+| **阶段 3：智能岩相识别与误差分析** | 按井交叉验证（GroupKFold），训练 RF/XGBoost，基于 SHAP 与地质原理解析误判 | [ ] 下一步 |
 | **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告、整理高清图件与答辩 PPT（可选上线 Streamlit 交互 Demo） | [ ] 待开始 |
 
 > 详细学习节奏与技能对照见 [docs/roadmap.md](docs/roadmap.md)。
@@ -47,6 +47,19 @@
 
 ![FORCE 2020 主要岩相经典岩石物理三联交会图](figures/03_petrophysical_crossplots.png)
 
+### 核心阶段成果预览（阶段 2：岩石物理与 Block 15/9 五井连井对比）
+
+- **传统截止值的“碳酸盐岩陷阱”定量实证（`15/9-14`, 2350–3576 m）**：仅用 `Vsh ≤ 0.40 & φe ≥ 0.10` 识别纯砂岩时，召回率虽达 **90.4%**，但精确率仅 **33.8%**，其中 **21.6%** 的假阳性直接来自 **`SHETLAND GP.` 低伽马灰岩/白垩岩段**（仅灰岩就误判 861 点）——直接凸显阶段 3 机器学习多曲线联合判别的必要性。
+- **古新世 Heimdal 海底扇侧向尖灭（`ROGALAND GP.`）**：沿 31.1 km 剖面（`15/9-14 → 15/9-17`），净砂厚由 `104.7 m` 减薄至 `20.1 m`（`15/9-23`），在 **`15/9-15` 尖灭至 `0 m`**，向北东又在 `15/9-13`（`96.7 m`）与 `15/9-17`（`95.3 m`）厚层发育。
+- **生储盖组合与构造抬升**：上覆 `VIKING GP.`（Draupne 组暗色泥岩）全区连续覆盖；下伏中侏罗统 `VESTLAND GP.` 在 `15/9-14` 最厚（净砂 `185.3 m`，N/G **53.4%**），在 `15/9-15` **受不整合剥蚀缺失**（直接下伏三叠系 `HEGRE GP.`）；`VIKING GP.` 现今埋深由 `3176 m` 抬升至 `2712 m`（**构造高差约 464 m**）。
+- **井径扩径质控亮点**：`15/9-15` 在 `SHETLAND GP.` 与 `ROGALAND GP.` 扩径占比分别达 **52.6%** 和 **27.7%**，其余 4 口邻井几乎无扩径。
+
+![15/9-14 单井岩石物理评价与传统截止值陷阱](figures/04_well_15_9_14_petrophysics.png)
+
+![Block 15/9 五井连井地层与砂体对比剖面](figures/05_well_correlation_block_15_9.png)
+
+![Block 15/9 主力地层岩石物理特征与储层非均质性定量评价](figures/06_block_15_9_heterogeneity.png)
+
 ---
 
 ## 四、仓库结构
@@ -62,18 +75,23 @@ north-sea-well-log-facies/
 │   ├── raw/                  # 原始 FORCE 2020 数据（不提交至 Git，由脚本自动下载）
 │   └── processed/            # 清洗缓存（well_summary.csv / all_wells_labeled.pkl，不提交至 Git）
 ├── notebooks/
-│   └── 01_data_qc_and_eda.ipynb   # 阶段 1：全局 QC、岩相分布、单井图与交会图分析
+│   ├── 01_data_qc_and_eda.ipynb              # 阶段 1：全局 QC、岩相分布、单井图与交会图分析
+│   └── 02_petrophysics_and_correlation.ipynb # 阶段 2：岩石物理评价与 Block 15/9 五井连井对比
 ├── src/
 │   ├── __init__.py
 │   ├── config.py             # 路径、岩相配色字典、QC 阈值与 Matplotlib 样式
 │   ├── data_loader.py        # LAS 解析、NPD 地层挂载、惩罚矩阵读取与缓存构建
-│   ├── plotting.py           # 出版级质控图、6 道单井综合柱状图与三联交会图
+│   ├── petrophysics.py       # 曲线异常值清洗、Vsh、孔隙度与有效储层截止值评价
+│   ├── plotting.py           # 出版级 QC、单井柱状图、交会图、连井剖面与非均质性图
 │   └── download_data.py      # 从 Zenodo 官方源自动下载并解压 FORCE 2020 数据
 ├── figures/
 │   ├── 01_dataset_qc_overview.png
 │   ├── 02_well_15_9_14_composite_log.png
 │   ├── 02b_well_15_9_14_reservoir_zoom.png
-│   └── 03_petrophysical_crossplots.png
+│   ├── 03_petrophysical_crossplots.png
+│   ├── 04_well_15_9_14_petrophysics.png
+│   ├── 05_well_correlation_block_15_9.png
+│   └── 06_block_15_9_heterogeneity.png
 └── docs/
     └── roadmap.md            # 分阶段科研与 Python 学习路线
 ```

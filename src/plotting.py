@@ -636,3 +636,659 @@ def plot_petrophysical_crossplots(
 
     _save_if_requested(fig, save_path)
     return fig
+
+
+def plot_petrophysics_log(
+    well_df: pd.DataFrame,
+    well_id: str,
+    group_tops: pd.DataFrame | None = None,
+    depth_range: tuple[float, float] = (2350.0, 3576.0),
+    vsh_cutoff: float = 0.40,
+    phi_cutoff: float = 0.10,
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Plot a 5-track petrophysical evaluation log highlighting the carbonate cutoff pitfall."""
+    configure_matplotlib_style()
+    df = well_df.sort_values("DEPTH_MD").copy()
+    df = df[(df["DEPTH_MD"] >= depth_range[0]) & (df["DEPTH_MD"] <= depth_range[1])].copy()
+    df = df.dropna(subset=["DEPTH_MD"]).reset_index(drop=True)
+
+    d_min = float(df["DEPTH_MD"].min())
+    d_max = float(df["DEPTH_MD"].max())
+    depth = df["DEPTH_MD"].to_numpy(dtype=float)
+
+    fig, axes = plt.subplots(
+        1,
+        5,
+        figsize=(15.5, 11.4),
+        sharey=True,
+        gridspec_kw={"width_ratios": [1.15, 1.15, 1.35, 0.90, 0.90], "wspace": 0.18},
+    )
+    fig.subplots_adjust(left=0.06, right=0.98, top=0.83, bottom=0.11)
+    fig.suptitle(
+        f"单井岩石物理评价与传统截止值陷阱：{well_id} ({d_min:.0f}–{d_max:.0f} m)",
+        fontsize=15,
+        fontweight="bold",
+        y=0.955,
+    )
+
+    # Track 1: GR
+    ax1 = axes[0]
+    ax1.set_xlim(0, 150)
+    ax1.set_xticks([0, 50, 100, 150])
+    ax1.xaxis.set_label_position("top")
+    ax1.xaxis.tick_top()
+    ax1.set_xlabel("GR (API)", color="#1E8449", fontsize=9, fontweight="bold", labelpad=5)
+    ax1.tick_params(axis="x", colors="#1E8449", labelsize=7.5)
+    gr = df["GR"].to_numpy(dtype=float)
+    ax1.plot(gr, depth, color="#1E8449", lw=0.75)
+    ax1.fill_betweenx(depth, gr, 75.0, where=(gr <= 75.0), color="#F9E79F", alpha=0.55, interpolate=True)
+    ax1.fill_betweenx(depth, 75.0, gr, where=(gr > 75.0), color="#BDC3C7", alpha=0.45, interpolate=True)
+    ax1.set_ylabel("测深 MD (m)", fontsize=10.5, fontweight="bold")
+    ax1.set_ylim(d_max, d_min)
+
+    # Track 2: Shale Volume Vsh
+    ax2 = axes[1]
+    ax2.set_xlim(0.0, 1.0)
+    ax2.set_xticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    ax2.xaxis.set_label_position("top")
+    ax2.xaxis.tick_top()
+    ax2.set_xlabel("泥质含量 Vsh (v/v)", color="#6E4B1F", fontsize=9, fontweight="bold", labelpad=5)
+    ax2.tick_params(axis="x", colors="#6E4B1F", labelsize=7.5)
+    vsh_lin = df["VSH_LIN"].to_numpy(dtype=float)
+    vsh = df["VSH"].to_numpy(dtype=float)
+    ax2.plot(vsh_lin, depth, color="#7F8C8D", lw=0.65, ls="--", label="Vsh_Linear", alpha=0.8)
+    ax2.plot(vsh, depth, color="#784212", lw=0.85, label="Vsh_Larionov")
+    ax2.axvline(vsh_cutoff, color="#C0392B", lw=1.1, ls=":", label=f"截止值 {vsh_cutoff:.2f}")
+    ax2.fill_betweenx(depth, 0.0, vsh, where=(vsh <= vsh_cutoff), color="#F9E79F", alpha=0.55, interpolate=True)
+    ax2.fill_betweenx(depth, vsh_cutoff, vsh, where=(vsh > vsh_cutoff), color="#BFC9CA", alpha=0.45, interpolate=True)
+    ax2.legend(loc="lower right", fontsize=7.0)
+
+    # Track 3: Porosity
+    ax3 = axes[2]
+    ax3.set_xlim(0.0, 0.45)
+    ax3.set_xticks([0.0, 0.1, 0.2, 0.3, 0.4])
+    ax3.xaxis.set_label_position("top")
+    ax3.xaxis.tick_top()
+    ax3.set_xlabel("孔隙度 φ (v/v)", color="#1F618D", fontsize=9, fontweight="bold", labelpad=5)
+    ax3.tick_params(axis="x", colors="#1F618D", labelsize=7.5)
+    phi_d = df["PHI_D"].to_numpy(dtype=float)
+    phi_s = df["PHI_S"].to_numpy(dtype=float)
+    phi_e = df["PHI_E"].to_numpy(dtype=float)
+    net_flag = df["NET_RES_CLASTIC_CUTOFF"].fillna(False).to_numpy(dtype=bool)
+    ax3.plot(phi_d, depth, color="#CB4335", lw=0.55, alpha=0.75, label="φD (密度)")
+    ax3.plot(phi_s, depth, color="#7D3C98", lw=0.55, ls=":", alpha=0.8, label="φS (声波)")
+    ax3.plot(phi_e, depth, color="#1F618D", lw=0.95, label="φe (有效)")
+    ax3.axvline(phi_cutoff, color="#C0392B", lw=1.1, ls=":", label=f"截止值 {phi_cutoff:.2f}")
+    ax3.fill_betweenx(depth, 0.0, phi_e, where=net_flag, color="#85C1E9", alpha=0.55, interpolate=False)
+    ax3.legend(loc="lower right", fontsize=7.0)
+
+    # Track 4: Expert Lithofacies vs Cutoff Net Flag side-by-side
+    ax4 = axes[3]
+    ax4.set_xlim(0, 2)
+    ax4.set_xticks([0.5, 1.5])
+    ax4.set_xticklabels(["人工岩相", "截止值储层"], fontsize=7.5, fontweight="bold")
+    ax4.xaxis.set_label_position("top")
+    ax4.xaxis.tick_top()
+    ax4.set_xlabel("岩相 vs 传统截止值", fontsize=8.8, fontweight="bold", labelpad=5)
+    ax4.grid(False)
+
+    n_grid = 1800
+    grid_depths = np.linspace(d_min, d_max, n_grid)
+    idx = np.clip(np.searchsorted(depth, grid_depths, side="left"), 0, len(depth) - 1)
+    rgb_img = np.ones((n_grid, 2, 3), dtype=float)
+    present_codes: set[int] = set()
+    codes_raw = df["LITHOLOGY_CODE"].to_numpy(dtype=float)
+    sampled_codes = codes_raw[idx]
+    sampled_net = net_flag[idx]
+    for r in range(n_grid):
+        cv = sampled_codes[r]
+        if np.isfinite(cv):
+            ci = int(round(cv))
+            if ci in LITHOLOGY_INFO:
+                rgb_img[r, 0, :] = mcolors.to_rgb(LITHOLOGY_INFO[ci]["color"])
+                present_codes.add(ci)
+        rgb_img[r, 1, :] = mcolors.to_rgb("#27AE60") if sampled_net[r] else mcolors.to_rgb("#F2F3F4")
+    ax4.imshow(rgb_img, aspect="auto", extent=[0, 2, d_max, d_min], interpolation="nearest")
+    ax4.axvline(1.0, color="#2C3E50", lw=0.8)
+
+    # Highlight SHETLAND false-positive carbonate trap if present
+    if group_tops is not None:
+        wt = group_tops[group_tops["WELL"] == well_id].sort_values("MD").reset_index(drop=True)
+        sh_rows = wt[wt["GROUP_NAME"] == "SHETLAND GP."]
+        if not sh_rows.empty:
+            s_top = float(sh_rows.iloc[0]["MD"])
+            below = wt[wt["MD"] > s_top]
+            s_bot = float(below.iloc[0]["MD"]) if not below.empty else d_max
+            if s_bot > d_min and s_top < d_max:
+                y_mid = (max(s_top, d_min) + min(s_bot, d_max)) / 2.0
+                ax4.annotate(
+                    "白垩/灰岩段\n易触发假阳性!",
+                    xy=(1.5, y_mid),
+                    xytext=(1.0, y_mid - 70),
+                    ha="center",
+                    fontsize=6.8,
+                    fontweight="bold",
+                    color="#922B21",
+                    bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "alpha": 0.88, "edgecolor": "#C0392B", "lw": 0.7},
+                    arrowprops={"arrowstyle": "->", "color": "#C0392B", "lw": 0.9},
+                )
+
+    # Track 5: NPD Group
+    ax5 = axes[4]
+    ax5.set_xlim(0, 1)
+    ax5.set_xticks([])
+    ax5.xaxis.set_label_position("top")
+    ax5.set_xlabel("地层群\nNPD Group", fontsize=8.8, fontweight="bold", labelpad=5)
+    ax5.grid(False)
+    pastel = ["#EBF5FB", "#FEF9E7", "#E8F8F5", "#F5EEF8", "#FDEDEC", "#EAEDED"]
+    if group_tops is not None:
+        wt = (
+            group_tops[group_tops["WELL"] == well_id]
+            .dropna(subset=["MD"])
+            .sort_values("MD")
+            .drop_duplicates(subset=["MD"], keep="last")
+            .reset_index(drop=True)
+        )
+        k = 0
+        for i in range(len(wt)):
+            t_md = float(wt.loc[i, "MD"])
+            b_md = float(wt.loc[i + 1, "MD"]) if i + 1 < len(wt) else max(d_max, t_md)
+            lo, hi = max(t_md, d_min), min(b_md, d_max)
+            if hi > lo:
+                gname = str(wt.loc[i, "GROUP_NAME"]).replace(" GP.", "").strip()
+                ax5.axhspan(lo, hi, facecolor=pastel[k % len(pastel)], edgecolor="#5D6D7E", lw=0.7)
+                if (hi - lo) / max(d_max - d_min, 1.0) >= 0.032:
+                    ax5.text(0.5, (lo + hi) / 2.0, gname, ha="center", va="center", fontsize=7.0, fontweight="bold", color="#1B2631")
+                if d_min <= t_md <= d_max:
+                    for ax_t in axes[:4]:
+                        ax_t.axhline(t_md, color="#2C3E50", lw=0.75, ls="--", alpha=0.6)
+                k += 1
+
+    for a in axes[1:]:
+        a.tick_params(axis="y", left=False)
+
+    # Bottom shared legend
+    legend_codes = [c for c in LITHOLOGY_ORDER if c in present_codes]
+    patches = [
+        mpatches.Patch(
+            facecolor=LITHOLOGY_INFO[c]["color"],
+            edgecolor="#34495E",
+            linewidth=0.5,
+            label=f"{LITHOLOGY_INFO[c]['cn']}",
+        )
+        for c in legend_codes
+    ]
+    patches.append(
+        mpatches.Patch(
+            facecolor="#27AE60",
+            edgecolor="#1E8449",
+            linewidth=0.5,
+            label=f"传统截止值有效储层 (Vsh≤{vsh_cutoff:.2f} & φe≥{phi_cutoff:.2f})",
+        )
+    )
+    fig.legend(
+        handles=patches,
+        loc="lower center",
+        bbox_to_anchor=(0.52, 0.018),
+        ncol=min(len(patches), 5),
+        fontsize=8.6,
+    )
+
+    _save_if_requested(fig, save_path)
+    return fig
+
+
+def plot_multi_well_correlation(
+    well_dfs: dict[str, pd.DataFrame],
+    well_order: list[str],
+    group_tops: pd.DataFrame,
+    well_summary: pd.DataFrame,
+    datum_group: str = "SHETLAND GP.",
+    rel_depth_window: tuple[float, float] = (-420.0, 880.0),
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Create a flattened multi-well stratigraphic correlation panel with transect inset map."""
+    configure_matplotlib_style()
+
+    fig = plt.figure(figsize=(17.8, 10.6))
+    gs = fig.add_gridspec(1, 2, width_ratios=[5.3, 1.45], wspace=0.14)
+    ax = fig.add_subplot(gs[0, 0])
+    ax_map = fig.add_subplot(gs[0, 1])
+    fig.subplots_adjust(left=0.055, right=0.975, top=0.84, bottom=0.13)
+    fig.suptitle(
+        f"Block 15/9 多井连井地层与砂体对比剖面（拉平基准：{datum_group} Top）",
+        fontsize=15.5,
+        fontweight="bold",
+        y=0.955,
+    )
+
+    # Extract datum MD and group tops per well
+    datum_md: dict[str, float] = {}
+    tops_by_well: dict[str, dict[str, float]] = {}
+    for wid in well_order:
+        wt = group_tops[group_tops["WELL"] == wid].sort_values("MD")
+        dmap = {str(r["GROUP_NAME"]): float(r["MD"]) for _, r in wt.iterrows()}
+        tops_by_well[wid] = dmap
+        datum_md[wid] = dmap[datum_group]
+
+    # Geometry of evenly spaced well slots
+    spacing = 1.48
+    gr_left_off, gr_right_off = -0.36, 0.08
+    lith_left_off, lith_right_off = 0.10, 0.30
+    x_centers = [i * spacing for i in range(len(well_order))]
+
+    # Inter-well UTM distances
+    coords = well_summary.set_index("well_id")[["x_loc", "y_loc"]]
+    dists_km = []
+    for i in range(len(well_order) - 1):
+        w1, w2 = well_order[i], well_order[i + 1]
+        dx = (float(coords.loc[w2, "x_loc"]) - float(coords.loc[w1, "x_loc"])) / 1000.0
+        dy = (float(coords.loc[w2, "y_loc"]) - float(coords.loc[w1, "y_loc"])) / 1000.0
+        dists_km.append(float(np.hypot(dx, dy)))
+
+    corr_groups = [
+        ("ROGALAND GP.", "#FDEBD0", "#CA6F1E"),
+        ("SHETLAND GP.", "#D6EAF8", "#2471A3"),
+        ("CROMER KNOLL GP.", "#D1F2EB", "#148F77"),
+        ("VIKING GP.", "#E5E8E8", "#566573"),
+        ("VESTLAND GP.", "#FADBD8", "#A93226"),
+    ]
+    present_codes: set[int] = set()
+    rel_min, rel_max = rel_depth_window
+
+    # Helper: bottom of a stratigraphic group relative to datum
+    def _group_interval_rel(wid: str, gname: str) -> tuple[float, float] | None:
+        dmap = tops_by_well[wid]
+        if gname not in dmap:
+            return None
+        top_abs = dmap[gname]
+        # Next deeper top among known tops in that well
+        deeper = [v for k, v in dmap.items() if v > top_abs]
+        bot_abs = min(deeper) if deeper else float(well_dfs[wid]["DEPTH_MD"].max())
+        return top_abs - datum_md[wid], bot_abs - datum_md[wid]
+
+    # 1) Draw translucent correlation polygons between adjacent wells
+    for i in range(len(well_order) - 1):
+        w1, w2 = well_order[i], well_order[i + 1]
+        x1 = x_centers[i] + lith_right_off
+        x2 = x_centers[i + 1] + lith_left_off - (lith_left_off - gr_left_off)
+        for gname, fill_c, line_c in corr_groups:
+            iv1 = _group_interval_rel(w1, gname)
+            iv2 = _group_interval_rel(w2, gname)
+            if iv1 is not None and iv2 is not None:
+                t1, b1 = iv1
+                t2, b2 = iv2
+                poly_y = [t1, t2, b2, b1]
+                poly_x = [x1, x2, x2, x1]
+                ax.fill(poly_x, poly_y, facecolor=fill_c, alpha=0.45, edgecolor="none", zorder=1)
+                ax.plot([x1, x2], [t1, t2], color=line_c, lw=1.1, ls="--", alpha=0.85, zorder=2)
+                if gname == "VESTLAND GP.":
+                    ax.plot([x1, x2], [b1, b2], color=line_c, lw=0.8, ls=":", alpha=0.7, zorder=2)
+            elif gname == "VESTLAND GP.":
+                # Pinch-out / erosion wedge toward 15/9-15
+                if iv1 is not None and iv2 is None:
+                    t1, b1 = iv1
+                    x_mid = (x1 + x2) / 2.0
+                    y_pinch = tops_by_well[w2].get("HEGRE GP.", tops_by_well[w2]["VIKING GP."] + 60.0) - datum_md[w2]
+                    ax.fill([x1, x_mid, x1], [t1, y_pinch, b1], facecolor=fill_c, alpha=0.40, edgecolor=line_c, lw=0.9, ls="--", zorder=1)
+                elif iv1 is None and iv2 is not None:
+                    t2, b2 = iv2
+                    x_mid = (x1 + x2) / 2.0
+                    y_pinch = tops_by_well[w1].get("HEGRE GP.", tops_by_well[w1]["VIKING GP."] + 60.0) - datum_md[w1]
+                    ax.fill([x2, x_mid, x2], [t2, y_pinch, b2], facecolor=fill_c, alpha=0.40, edgecolor=line_c, lw=0.9, ls="--", zorder=1)
+
+    # 2) Plot each well's GR curve and Lithofacies strip
+    gr_width = gr_right_off - gr_left_off
+    for i, wid in enumerate(well_order):
+        xc = x_centers[i]
+        wdf = well_dfs[wid].sort_values("DEPTH_MD").copy()
+        wdf["REL_DEPTH"] = wdf["DEPTH_MD"] - datum_md[wid]
+        sub = wdf[(wdf["REL_DEPTH"] >= rel_min) & (wdf["REL_DEPTH"] <= rel_max)].copy()
+        rel_d = sub["REL_DEPTH"].to_numpy(dtype=float)
+
+        # Panel frame backgrounds
+        ax.axvspan(xc + gr_left_off, xc + gr_right_off, color="white", alpha=0.95, zorder=2)
+        ax.plot([xc + gr_left_off, xc + gr_left_off], [rel_min, rel_max], color="#5D6D7E", lw=0.7, zorder=4)
+        ax.plot([xc + gr_right_off, xc + gr_right_off], [rel_min, rel_max], color="#5D6D7E", lw=0.7, zorder=4)
+
+        # GR mapped into [gr_left_off, gr_right_off] for 0..150 API
+        gr = np.clip(sub["GR"].to_numpy(dtype=float), 0.0, 150.0)
+        gr_x = xc + gr_left_off + (gr / 150.0) * gr_width
+        cutoff_x = xc + gr_left_off + (75.0 / 150.0) * gr_width
+        ax.plot(gr_x, rel_d, color="#196F3D", lw=0.68, zorder=5)
+        ax.fill_betweenx(rel_d, gr_x, cutoff_x, where=(gr <= 75.0), color="#F9E79F", alpha=0.65, interpolate=True, zorder=3)
+        ax.fill_betweenx(rel_d, cutoff_x, gr_x, where=(gr > 75.0), color="#BDC3C7", alpha=0.55, interpolate=True, zorder=3)
+
+        # Lithofacies ribbon
+        n_grid = 1200
+        g_lo = max(rel_min, float(rel_d.min()))
+        g_hi = min(rel_max, float(rel_d.max()))
+        g_depths = np.linspace(g_lo, g_hi, n_grid)
+        idx = np.clip(np.searchsorted(rel_d, g_depths, side="left"), 0, len(rel_d) - 1)
+        codes_arr = sub["LITHOLOGY_CODE"].to_numpy(dtype=float)[idx]
+        rgb_img = np.ones((n_grid, 1, 3), dtype=float)
+        for r, cv in enumerate(codes_arr):
+            if np.isfinite(cv):
+                ci = int(round(cv))
+                if ci in LITHOLOGY_INFO:
+                    rgb_img[r, 0, :] = mcolors.to_rgb(LITHOLOGY_INFO[ci]["color"])
+                    present_codes.add(ci)
+        ax.imshow(
+            rgb_img,
+            aspect="auto",
+            extent=[xc + lith_left_off, xc + lith_right_off, g_hi, g_lo],
+            interpolation="nearest",
+            zorder=4,
+        )
+        ax.plot([xc + lith_left_off, xc + lith_left_off], [rel_min, rel_max], color="#34495E", lw=0.6, zorder=5)
+        ax.plot([xc + lith_right_off, xc + lith_right_off], [rel_min, rel_max], color="#34495E", lw=0.6, zorder=5)
+
+        # Mark group tops directly on well column
+        for gname, _, line_c in corr_groups:
+            if gname in tops_by_well[wid]:
+                yt = tops_by_well[wid][gname] - datum_md[wid]
+                if rel_min <= yt <= rel_max:
+                    ax.plot([xc + gr_left_off, xc + lith_right_off], [yt, yt], color=line_c, lw=1.25, zorder=6)
+
+        # Special annotation on 15/9-15 where VESTLAND is missing and HEGRE sits below VIKING
+        if "VESTLAND GP." not in tops_by_well[wid] and "HEGRE GP." in tops_by_well[wid]:
+            yh = tops_by_well[wid]["HEGRE GP."] - datum_md[wid]
+            ax.plot([xc + gr_left_off, xc + lith_right_off], [yh, yh], color="#7D3C98", lw=1.5, ls="-", zorder=6)
+            ax.text(
+                xc - 0.03,
+                yh + 70,
+                "VESTLAND 缺失\n(HEGRE 不整合)",
+                ha="center",
+                va="top",
+                fontsize=7.1,
+                fontweight="bold",
+                color="#7D3C98",
+                bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "alpha": 0.90, "edgecolor": "#7D3C98", "lw": 0.7},
+                zorder=8,
+            )
+
+        # Well header label above top of section
+        ax.text(
+            xc - 0.03,
+            rel_min - 50,
+            f"{wid}\nDatum: {datum_md[wid]:.0f} m",
+            ha="center",
+            va="bottom",
+            fontsize=9.2,
+            fontweight="bold",
+            color="#1B2631",
+        )
+        ax.text(xc + (gr_left_off + gr_right_off) / 2, rel_min - 14, "GR(0–150)", ha="center", va="bottom", fontsize=6.6, color="#196F3D")
+        ax.text(xc + (lith_left_off + lith_right_off) / 2, rel_min - 14, "岩相", ha="center", va="bottom", fontsize=6.6, color="#2C3E50")
+
+    # 3) Inter-well distance arrows
+    for i, d_km in enumerate(dists_km):
+        xa = x_centers[i] + lith_right_off + 0.04
+        xb = x_centers[i + 1] + gr_left_off - 0.04
+        y_arr = rel_min - 35
+        ax.annotate("", xy=(xb, y_arr), xytext=(xa, y_arr), arrowprops={"arrowstyle": "<->", "color": "#34495E", "lw": 0.9}, annotation_clip=False)
+        ax.text((xa + xb) / 2, y_arr - 10, f"{d_km:.1f} km", ha="center", va="bottom", fontsize=8.0, color="#34495E", fontweight="bold")
+
+    # 4) Stratigraphic group labels cleanly placed in the wide gap between well 0 & 1
+    lbl_x = (x_centers[0] + lith_right_off + x_centers[1] + gr_left_off) / 2.0
+    for gname, _, line_c in corr_groups:
+        iv0 = _group_interval_rel(well_order[0], gname)
+        iv1 = _group_interval_rel(well_order[1], gname)
+        if iv0 and iv1:
+            yc = ((iv0[0] + iv0[1]) / 2 + (iv1[0] + iv1[1]) / 2) / 2
+            short = gname.replace(" GP.", "")
+            ax.text(
+                lbl_x,
+                yc,
+                short,
+                ha="center",
+                va="center",
+                fontsize=7.3,
+                fontweight="bold",
+                color=line_c,
+                bbox={"boxstyle": "round,pad=0.16", "facecolor": "white", "alpha": 0.85, "edgecolor": line_c, "lw": 0.5},
+                zorder=7,
+            )
+
+    # Datum reference line
+    ax.axhline(0.0, color="#1F618D", lw=1.6, ls="-", alpha=0.85, zorder=3)
+    ax.text(x_centers[0] + gr_left_off - 0.10, -8, "拉平基准\n0 m", ha="right", va="bottom", fontsize=7.6, color="#1F618D", fontweight="bold")
+
+    # Key geological insight callouts (placed in wide gap between 15/9-15 and 15/9-13)
+    gap_23_x = (x_centers[2] + lith_right_off + x_centers[3] + gr_left_off) / 2.0
+    rog_15_mid = tops_by_well["15/9-15"]["ROGALAND GP."] - datum_md["15/9-15"] + 95
+    ax.annotate(
+        "Heimdal 海底扇\n侧向尖灭\n(15/9-15 净砂=0 m)",
+        xy=(x_centers[2] + lith_right_off + 0.01, rog_15_mid),
+        xytext=(gap_23_x, rel_min + 75),
+        ha="center",
+        va="center",
+        fontsize=6.9,
+        fontweight="bold",
+        color="#935116",
+        bbox={"boxstyle": "round,pad=0.20", "facecolor": "#FEF5E7", "alpha": 0.94, "edgecolor": "#CA6F1E", "lw": 0.75},
+        arrowprops={"arrowstyle": "->", "color": "#CA6F1E", "lw": 1.0},
+        zorder=8,
+    )
+
+    ax.set_xlim(x_centers[0] + gr_left_off - 0.25, x_centers[-1] + lith_right_off + 0.25)
+    ax.set_ylim(rel_max, rel_min)
+    ax.set_xticks([])
+    ax.set_ylabel(f"相对 {datum_group} Top 深度 (m)", fontsize=10.5, fontweight="bold")
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["bottom"].set_visible(False)
+    ax.grid(True, axis="y", alpha=0.25, ls="--")
+
+    # ---- Right Panel: Zoomed Block 15/9 Transect Location Map ----
+    all_xy = well_summary.dropna(subset=["x_loc", "y_loc"])
+    tx = [float(coords.loc[w, "x_loc"]) / 1000.0 for w in well_order]
+    ty = [float(coords.loc[w, "y_loc"]) / 1000.0 for w in well_order]
+    pad_x, pad_y = 6.0, 6.0
+    ax_map.scatter(all_xy["x_loc"] / 1000.0, all_xy["y_loc"] / 1000.0, c="#D5D8DC", s=22, zorder=1, label="其他井")
+    ax_map.plot(tx, ty, color="#C0392B", lw=2.0, ls="-", zorder=3, label="连井剖面 (W→NE)")
+    ax_map.scatter(tx, ty, color="#E74C3C", edgecolors="black", s=78, linewidths=0.8, zorder=4)
+    label_offsets = {
+        "15/9-14": (-3, -13),
+        "15/9-23": (-18, -13),
+        "15/9-15": (10, -2),
+        "15/9-13": (10, -2),
+        "15/9-17": (10, -2),
+    }
+    for wid, xk, yk in zip(well_order, tx, ty):
+        ox, oy = label_offsets.get(wid, (6, 4))
+        ha = "center" if ox < 0 else "left"
+        ax_map.annotate(
+            wid,
+            xy=(xk, yk),
+            xytext=(ox, oy),
+            textcoords="offset points",
+            fontsize=8.0,
+            fontweight="bold",
+            color="#1B2631",
+            ha=ha,
+            bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "alpha": 0.85, "edgecolor": "none"},
+        )
+    ax_map.set_xlim(min(tx) - pad_x, max(tx) + pad_x + 4.0)
+    ax_map.set_ylim(min(ty) - pad_y, max(ty) + pad_y)
+    ax_map.set_xlabel("X 坐标 (km)")
+    ax_map.set_ylabel("Y 坐标 (km)")
+    ax_map.set_title("Block 15/9 连井剖面井位图\n(总长约 31.1 km)", fontsize=10.5, fontweight="bold", pad=10)
+    ax_map.set_aspect("equal", adjustable="box")
+    ax_map.legend(loc="upper left", fontsize=7.6)
+
+    # Bottom shared lithofacies legend
+    legend_codes = [c for c in LITHOLOGY_ORDER if c in present_codes]
+    patches = [
+        mpatches.Patch(
+            facecolor=LITHOLOGY_INFO[c]["color"],
+            edgecolor="#34495E",
+            linewidth=0.5,
+            label=f"{LITHOLOGY_INFO[c]['cn']} ({LITHOLOGY_INFO[c]['short_en']})",
+        )
+        for c in legend_codes
+    ]
+    fig.legend(
+        handles=patches,
+        loc="lower center",
+        bbox_to_anchor=(0.45, 0.018),
+        ncol=min(len(patches), 5),
+        fontsize=8.8,
+        title="人工标定岩相色带图例（GR 阴影：黄 < 75 API，灰 > 75 API）",
+        title_fontsize=9.0,
+    )
+
+    _save_if_requested(fig, save_path)
+    return fig
+
+
+def plot_block_15_9_heterogeneity(
+    summary_df: pd.DataFrame,
+    well_dfs: dict[str, pd.DataFrame],
+    well_order: list[str],
+    group_tops: pd.DataFrame,
+    well_summary: pd.DataFrame,
+    save_path: Path | str | None = None,
+) -> plt.Figure:
+    """Create a 2x2 quantitative heterogeneity dashboard for Block 15/9."""
+    configure_matplotlib_style()
+
+    fig = plt.figure(figsize=(15.8, 11.2))
+    outer = fig.add_gridspec(2, 2, hspace=0.36, wspace=0.26, left=0.065, right=0.975, top=0.90, bottom=0.07)
+    fig.suptitle(
+        "Block 15/9 主力地层岩石物理特征与储层非均质性定量评价",
+        fontsize=15.5,
+        fontweight="bold",
+        y=0.955,
+    )
+
+    target_groups = ["ROGALAND GP.", "SHETLAND GP.", "CROMER KNOLL GP.", "VIKING GP.", "VESTLAND GP."]
+    short_groups = ["ROGALAND", "SHETLAND", "CROMER K.", "VIKING", "VESTLAND"]
+    combined = pd.concat(well_dfs.values(), ignore_index=True)
+
+    # ---- (a) Stacked Vsh & PHI_E Boxplots by Group ----
+    gs_a = outer[0, 0].subgridspec(2, 1, hspace=0.20)
+    ax_a1 = fig.add_subplot(gs_a[0, 0])
+    ax_a2 = fig.add_subplot(gs_a[1, 0], sharex=ax_a1)
+    vsh_data = [combined.loc[combined["GROUP"] == g, "VSH"].dropna().to_numpy() for g in target_groups]
+    phi_data = [combined.loc[combined["GROUP"] == g, "PHI_E"].dropna().to_numpy() for g in target_groups]
+    box_colors = ["#FDEBD0", "#D6EAF8", "#D1F2EB", "#D5DBDB", "#FADBD8"]
+
+    bp1 = ax_a1.boxplot(vsh_data, patch_artist=True, showfliers=False, medianprops={"color": "#1B2631", "lw": 1.3})
+    for patch, c in zip(bp1["boxes"], box_colors):
+        patch.set_facecolor(c)
+        patch.set_edgecolor("#34495E")
+    ax_a1.axhline(0.40, color="#C0392B", lw=0.9, ls="--", alpha=0.8)
+    ax_a1.set_ylabel("Vsh (v/v)", fontsize=9)
+    ax_a1.set_ylim(-0.02, 1.05)
+    ax_a1.tick_params(axis="x", labelbottom=False)
+    ax_a1.set_title("(a) 5 口井各群级地层 Vsh 与有效孔隙度 φe 分布", fontsize=11.3, fontweight="bold", pad=8)
+
+    bp2 = ax_a2.boxplot(phi_data, patch_artist=True, showfliers=False, medianprops={"color": "#1B2631", "lw": 1.3})
+    for patch, c in zip(bp2["boxes"], box_colors):
+        patch.set_facecolor(c)
+        patch.set_edgecolor("#34495E")
+    ax_a2.axhline(0.10, color="#1F618D", lw=0.9, ls="--", alpha=0.8)
+    ax_a2.set_ylabel("φe (v/v)", fontsize=9)
+    ax_a2.set_ylim(-0.01, 0.42)
+    ax_a2.set_xticks(range(1, len(short_groups) + 1))
+    ax_a2.set_xticklabels(short_groups, fontsize=8.6, fontweight="bold")
+
+    # ---- (b) Net Sandstone Thickness & N/G Ratio ----
+    ax_b = fig.add_subplot(outer[0, 1])
+    x = np.arange(len(well_order))
+    w = 0.36
+    rog = summary_df[summary_df["GROUP"] == "ROGALAND GP."].set_index("WELL").reindex(well_order)
+    ves = summary_df[summary_df["GROUP"] == "VESTLAND GP."].set_index("WELL").reindex(well_order)
+    b1 = ax_b.bar(x - w / 2, rog["net_sand_m"], width=w, color="#E67E22", edgecolor="#7E5109", lw=0.7, label="ROGALAND (古新世海底扇)")
+    b2 = ax_b.bar(x + w / 2, ves["net_sand_m"], width=w, color="#C0392B", edgecolor="#641E16", lw=0.7, label="VESTLAND (中侏罗统主力)")
+    for i, bar in enumerate(b1):
+        val = float(rog["net_sand_m"].iloc[i])
+        ntg = rog["ntg_sand_pct"].iloc[i]
+        txt = f"{val:.0f}m\n({ntg:.0f}%)" if np.isfinite(ntg) else "0m"
+        ax_b.text(bar.get_x() + bar.get_width() / 2, val + 3.5, txt, ha="center", va="bottom", fontsize=7.2, color="#7E5109", fontweight="bold")
+    for i, bar in enumerate(b2):
+        val = float(ves["net_sand_m"].iloc[i])
+        present = bool(ves["present"].iloc[i])
+        ntg = ves["ntg_sand_pct"].iloc[i]
+        txt = f"{val:.0f}m\n({ntg:.0f}%)" if present and np.isfinite(ntg) else "缺失"
+        ax_b.text(bar.get_x() + bar.get_width() / 2, val + 3.5, txt, ha="center", va="bottom", fontsize=7.2, color="#641E16", fontweight="bold")
+    ax_b.set_xticks(x)
+    ax_b.set_xticklabels(well_order, fontsize=9, fontweight="bold")
+    ax_b.set_ylim(0, max(float(ves["net_sand_m"].max()), float(rog["net_sand_m"].max())) * 1.24)
+    ax_b.set_ylabel("净砂岩厚度 (m)", fontsize=9.5)
+    ax_b.set_title("(b) 主力储层净砂厚与砂地比 (N/G) 对比", fontsize=11.3, fontweight="bold", pad=8)
+    ax_b.legend(loc="upper right", fontsize=8.3)
+
+    # ---- (c) Lateral Sandstone Quality Variation ----
+    gs_c = outer[1, 0].subgridspec(2, 1, hspace=0.26)
+    ax_c1 = fig.add_subplot(gs_c[0, 0])
+    ax_c2 = fig.add_subplot(gs_c[1, 0], sharex=ax_c1)
+    ax_c1.plot(x, rog["sand_mean_phi_e"], marker="o", lw=1.8, ms=6.5, color="#E67E22", label="ROGALAND 砂岩")
+    ax_c1.plot(x, ves["sand_mean_phi_e"], marker="s", lw=1.8, ms=6.5, color="#C0392B", label="VESTLAND 砂岩")
+    ax_c1.set_ylabel("砂岩平均 φe", fontsize=9)
+    ax_c1.set_ylim(0.05, 0.44)
+    ax_c1.tick_params(axis="x", labelbottom=False)
+    ax_c1.set_title("(c) 主力储层砂岩段平均有效孔隙度与泥质含量横向变化", fontsize=11.3, fontweight="bold", pad=8)
+    ax_c1.legend(loc="lower center", ncol=2, fontsize=7.8)
+
+    ax_c2.plot(x, rog["sand_mean_vsh"], marker="o", lw=1.8, ms=6.5, color="#E67E22", label="ROGALAND 砂岩")
+    ax_c2.plot(x, ves["sand_mean_vsh"], marker="s", lw=1.8, ms=6.5, color="#C0392B", label="VESTLAND 砂岩")
+    ax_c2.set_ylabel("砂岩平均 Vsh", fontsize=9)
+    ax_c2.set_ylim(0.0, 0.45)
+    ax_c2.set_xticks(x)
+    ax_c2.set_xticklabels(well_order, fontsize=9, fontweight="bold")
+
+    # ---- (d) Present-Day Structural Depth Profile (MD) ----
+    ax_d = fig.add_subplot(outer[1, 1])
+    coords = well_summary.set_index("well_id")[["x_loc", "y_loc"]]
+    cum_dist = [0.0]
+    for i in range(len(well_order) - 1):
+        w1, w2 = well_order[i], well_order[i + 1]
+        dx = (float(coords.loc[w2, "x_loc"]) - float(coords.loc[w1, "x_loc"])) / 1000.0
+        dy = (float(coords.loc[w2, "y_loc"]) - float(coords.loc[w1, "y_loc"])) / 1000.0
+        cum_dist.append(cum_dist[-1] + float(np.hypot(dx, dy)))
+
+    grp_styles = [
+        ("ROGALAND GP.", "#CA6F1E", "o", "-"),
+        ("SHETLAND GP.", "#2471A3", "s", "-"),
+        ("CROMER KNOLL GP.", "#148F77", "^", "--"),
+        ("VIKING GP.", "#566573", "D", "-"),
+        ("VESTLAND GP.", "#A93226", "v", "-"),
+    ]
+    for gname, gc, gm, gls in grp_styles:
+        xs, ys = [], []
+        for dist_val, wid in zip(cum_dist, well_order):
+            sub_t = group_tops[(group_tops["WELL"] == wid) & (group_tops["GROUP_NAME"] == gname)]
+            if not sub_t.empty:
+                xs.append(dist_val)
+                ys.append(float(sub_t["MD"].min()))
+        ax_d.plot(xs, ys, color=gc, marker=gm, ls=gls, lw=1.7, ms=6, label=gname.replace(" GP.", ""))
+
+    # Annotate 464 m uplift of VIKING GP. from 15/9-14 to 15/9-17
+    v_start = float(group_tops[(group_tops["WELL"] == well_order[0]) & (group_tops["GROUP_NAME"] == "VIKING GP.")]["MD"].min())
+    v_end = float(group_tops[(group_tops["WELL"] == well_order[-1]) & (group_tops["GROUP_NAME"] == "VIKING GP.")]["MD"].min())
+    uplift = v_start - v_end
+    ax_d.annotate(
+        f"构造抬升 ≈ {uplift:.0f} m\n(15/9-14 → 15/9-17)",
+        xy=(cum_dist[-1], v_end),
+        xytext=(cum_dist[2], 3280),
+        ha="center",
+        fontsize=8.0,
+        fontweight="bold",
+        color="#1B2631",
+        bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FEF9E7", "alpha": 0.92, "edgecolor": "#B7950B", "lw": 0.7},
+        arrowprops={"arrowstyle": "->", "color": "#566573", "lw": 1.0},
+    )
+    ax_d.set_ylim(3360, 2100)
+    ax_d.set_xlim(-1.2, cum_dist[-1] + 1.5)
+    ax_d.set_xticks(cum_dist)
+    ax_d.set_xticklabels([f"{w}\n({d:.1f} km)" for w, d in zip(well_order, cum_dist)], fontsize=7.8)
+    ax_d.set_ylabel("现今埋深 MD (m)", fontsize=9.5)
+    ax_d.set_title("(d) Block 15/9 目的层顶界现今构造埋深剖面", fontsize=11.3, fontweight="bold", pad=8)
+    ax_d.legend(loc="upper right", fontsize=7.8, ncol=2)
+
+    _save_if_requested(fig, save_path)
+    return fig
+
