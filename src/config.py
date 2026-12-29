@@ -89,6 +89,98 @@ LITHOLOGY_ORDER: list[int] = [
     93000,
 ]
 
+
+def get_lithology_code_by_en(en_name: str) -> int:
+    """Resolve an official FORCE 2020 lithology code from ``LITHOLOGY_INFO`` by English name."""
+    target = en_name.strip().lower()
+    for code, info in LITHOLOGY_INFO.items():
+        if info["en"].strip().lower() == target:
+            return int(code)
+    raise KeyError(f"Unknown FORCE 2020 lithology name: '{en_name}'")
+
+
+# Official FORCE lithology code constants resolved directly from LITHOLOGY_INFO
+SANDSTONE_CODE: int = get_lithology_code_by_en("Sandstone")
+SAND_SHALE_CODE: int = get_lithology_code_by_en("Sandstone/Shale")
+SHALE_CODE: int = get_lithology_code_by_en("Shale")
+LIMESTONE_CODE: int = get_lithology_code_by_en("Limestone")
+CHALK_CODE: int = get_lithology_code_by_en("Chalk")
+DOLOMITE_CODE: int = get_lithology_code_by_en("Dolomite")
+MARL_CODE: int = get_lithology_code_by_en("Marl")
+
+# Carbonate definitions (strictly separated from Marl for transparent auditing)
+CARBONATE_CODES: tuple[int, ...] = (LIMESTONE_CODE, CHALK_CODE, DOLOMITE_CODE)
+CARBONATE_AND_MARL_CODES: tuple[int, ...] = (
+    LIMESTONE_CODE,
+    CHALK_CODE,
+    DOLOMITE_CODE,
+    MARL_CODE,
+)
+
+# Centralized showcase well, regional correlation, and petrophysical evaluation defaults
+SHOWCASE_WELL: str = "15/9-14"
+SHOWCASE_DEPTH_RANGE: tuple[float, float] = (2350.0, 3576.0)
+BLOCK_15_9_WELLS: list[str] = ["15/9-14", "15/9-23", "15/9-15", "15/9-13", "15/9-17"]
+BLOCK_15_9_TARGET_GROUPS: list[str] = [
+    "ROGALAND GP.",
+    "SHETLAND GP.",
+    "CROMER KNOLL GP.",
+    "VIKING GP.",
+    "VESTLAND GP.",
+]
+DEFAULT_VSH_CUTOFF: float = 0.40
+DEFAULT_PHI_CUTOFF: float = 0.10
+ROLLING_GAP_THRESHOLD_M: float = 0.50
+THICKNESS_GAP_THRESHOLD_M: float = 0.50
+UNKNOWN_GROUP_CODE: float = -1.0
+
+# Versioned cache and CV split manifest paths (preserve V1 caches untouched)
+CV_WELL_SPLITS_PATH: Path = PROCESSED_DIR / "cv_well_splits_v2.csv"
+PHASE3_V1_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results.pkl"
+PHASE3_V2_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results_v2.pkl"
+
+# Centralized controlled ML experiment configuration (V2.0)
+# Both XGBoost (Raw Point Logs) and XGBoost (+Geo Context) MUST share xgb_controlled_params.
+EXPERIMENT_CONFIG: dict[str, object] = {
+    "version": "v2.0",
+    "n_splits": 5,
+    "random_state": 42,
+    "sample_weight": None,
+    "missing_value_policy": "native_nan_for_xgb_fold_median_for_lr_rf",
+    "rolling_gap_threshold_m": ROLLING_GAP_THRESHOLD_M,
+    "xgb_controlled_params": {
+        "n_estimators": 200,
+        "max_depth": 6,
+        "learning_rate": 0.10,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "max_bin": 256,
+    },
+    "xgb_leakage_audit_params": {
+        "n_estimators": 120,
+        "max_depth": 6,
+        "learning_rate": 0.12,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "max_bin": 256,
+    },
+    "rf_baseline_params": {
+        "n_estimators": 70,
+        "max_depth": 16,
+        "min_samples_leaf": 10,
+        "max_samples": 0.25,
+    },
+    "lr_baseline_params": {
+        "max_iter": 200,
+        "max_train_samples": 150_000,
+    },
+    "application_scope_note": (
+        "本项目特征工程采用单井完整曲线分位数统计（P5/P95、中位数）与中心对称滑动窗口，"
+        "属于完整测井资料条件下的离线解释（offline full-well interpretation），"
+        "不得与随钻实时预测（LWD/MWD real-time prediction）混为一谈。"
+    ),
+}
+
 # Sensible physical quality-control bounds for conventional open-hole logs
 PHYSICAL_QC_BOUNDS: dict[str, tuple[float, float]] = {
     "GR": (0.0, 300.0),

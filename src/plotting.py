@@ -12,10 +12,14 @@ import pandas as pd
 
 from src.config import (
     COVERAGE_CURVES,
+    DEFAULT_PHI_CUTOFF,
+    DEFAULT_VSH_CUTOFF,
     LITHOLOGY_INFO,
     LITHOLOGY_ORDER,
     MATRIX_PARAMS,
     PHYSICAL_QC_BOUNDS,
+    SHOWCASE_DEPTH_RANGE,
+    SHOWCASE_WELL,
     configure_matplotlib_style,
 )
 
@@ -30,7 +34,7 @@ def _save_if_requested(fig: plt.Figure, save_path: Path | str | None) -> None:
 def plot_dataset_qc_overview(
     well_summary: pd.DataFrame,
     all_df: pd.DataFrame,
-    highlight_well: str = "15/9-14",
+    highlight_well: str = SHOWCASE_WELL,
     save_path: Path | str | None = None,
 ) -> plt.Figure:
     """Create a 2x2 publication figure summarizing FORCE 2020 dataset QC and distribution."""
@@ -642,9 +646,9 @@ def plot_petrophysics_log(
     well_df: pd.DataFrame,
     well_id: str,
     group_tops: pd.DataFrame | None = None,
-    depth_range: tuple[float, float] = (2350.0, 3576.0),
-    vsh_cutoff: float = 0.40,
-    phi_cutoff: float = 0.10,
+    depth_range: tuple[float, float] = SHOWCASE_DEPTH_RANGE,
+    vsh_cutoff: float = DEFAULT_VSH_CUTOFF,
+    phi_cutoff: float = DEFAULT_PHI_CUTOFF,
     save_path: Path | str | None = None,
 ) -> plt.Figure:
     """Plot a 5-track petrophysical evaluation log highlighting the carbonate cutoff pitfall."""
@@ -715,7 +719,12 @@ def plot_petrophysics_log(
     phi_d = df["PHI_D"].to_numpy(dtype=float)
     phi_s = df["PHI_S"].to_numpy(dtype=float)
     phi_e = df["PHI_E"].to_numpy(dtype=float)
-    net_flag = df["NET_RES_CLASTIC_CUTOFF"].fillna(False).to_numpy(dtype=bool)
+    cand_col = (
+        "CANDIDATE_RES_CUTOFF"
+        if "CANDIDATE_RES_CUTOFF" in df.columns
+        else "NET_RES_CLASTIC_CUTOFF"
+    )
+    net_flag = df[cand_col].fillna(False).to_numpy(dtype=bool)
     ax3.plot(phi_d, depth, color="#CB4335", lw=0.55, alpha=0.75, label="φD (密度)")
     ax3.plot(phi_s, depth, color="#7D3C98", lw=0.55, ls=":", alpha=0.8, label="φS (声波)")
     ax3.plot(phi_e, depth, color="#1F618D", lw=0.95, label="φe (有效)")
@@ -727,7 +736,7 @@ def plot_petrophysics_log(
     ax4 = axes[3]
     ax4.set_xlim(0, 2)
     ax4.set_xticks([0.5, 1.5])
-    ax4.set_xticklabels(["人工岩相", "截止值储层"], fontsize=7.5, fontweight="bold")
+    ax4.set_xticklabels(["人工岩相", "候选储层截止值"], fontsize=7.2, fontweight="bold")
     ax4.xaxis.set_label_position("top")
     ax4.xaxis.tick_top()
     ax4.set_xlabel("岩相 vs 传统截止值", fontsize=8.8, fontweight="bold", labelpad=5)
@@ -824,7 +833,7 @@ def plot_petrophysics_log(
             facecolor="#27AE60",
             edgecolor="#1E8449",
             linewidth=0.5,
-            label=f"传统截止值有效储层 (Vsh≤{vsh_cutoff:.2f} & φe≥{phi_cutoff:.2f})",
+            label=f"候选储层物性筛选 (Vsh≤{vsh_cutoff:.2f} & φe≥{phi_cutoff:.2f})",
         )
     )
     fig.legend(
@@ -1195,30 +1204,32 @@ def plot_block_15_9_heterogeneity(
     ax_a2.set_xticks(range(1, len(short_groups) + 1))
     ax_a2.set_xticklabels(short_groups, fontsize=8.6, fontweight="bold")
 
-    # ---- (b) Net Sandstone Thickness & N/G Ratio ----
+    # ---- (b) Sandstone Cumulative MD Length & Labeled-Interval Share ----
     ax_b = fig.add_subplot(outer[0, 1])
     x = np.arange(len(well_order))
     w = 0.36
+    sand_col = "sandstone_md_m" if "sandstone_md_m" in summary_df.columns else "net_sand_m"
+    pct_col = "sandstone_pct_of_labeled" if "sandstone_pct_of_labeled" in summary_df.columns else "ntg_sand_pct"
     rog = summary_df[summary_df["GROUP"] == "ROGALAND GP."].set_index("WELL").reindex(well_order)
     ves = summary_df[summary_df["GROUP"] == "VESTLAND GP."].set_index("WELL").reindex(well_order)
-    b1 = ax_b.bar(x - w / 2, rog["net_sand_m"], width=w, color="#E67E22", edgecolor="#7E5109", lw=0.7, label="ROGALAND (古新世海底扇)")
-    b2 = ax_b.bar(x + w / 2, ves["net_sand_m"], width=w, color="#C0392B", edgecolor="#641E16", lw=0.7, label="VESTLAND (中侏罗统主力)")
+    b1 = ax_b.bar(x - w / 2, rog[sand_col], width=w, color="#E67E22", edgecolor="#7E5109", lw=0.7, label="ROGALAND (古新世海底扇)")
+    b2 = ax_b.bar(x + w / 2, ves[sand_col], width=w, color="#C0392B", edgecolor="#641E16", lw=0.7, label="VESTLAND (中侏罗统主力)")
     for i, bar in enumerate(b1):
-        val = float(rog["net_sand_m"].iloc[i])
-        ntg = rog["ntg_sand_pct"].iloc[i]
+        val = float(rog[sand_col].iloc[i])
+        ntg = rog[pct_col].iloc[i]
         txt = f"{val:.0f}m\n({ntg:.0f}%)" if np.isfinite(ntg) else "0m"
         ax_b.text(bar.get_x() + bar.get_width() / 2, val + 3.5, txt, ha="center", va="bottom", fontsize=7.2, color="#7E5109", fontweight="bold")
     for i, bar in enumerate(b2):
-        val = float(ves["net_sand_m"].iloc[i])
+        val = float(ves[sand_col].iloc[i])
         present = bool(ves["present"].iloc[i])
-        ntg = ves["ntg_sand_pct"].iloc[i]
+        ntg = ves[pct_col].iloc[i]
         txt = f"{val:.0f}m\n({ntg:.0f}%)" if present and np.isfinite(ntg) else "缺失"
         ax_b.text(bar.get_x() + bar.get_width() / 2, val + 3.5, txt, ha="center", va="bottom", fontsize=7.2, color="#641E16", fontweight="bold")
     ax_b.set_xticks(x)
     ax_b.set_xticklabels(well_order, fontsize=9, fontweight="bold")
-    ax_b.set_ylim(0, max(float(ves["net_sand_m"].max()), float(rog["net_sand_m"].max())) * 1.24)
-    ax_b.set_ylabel("净砂岩厚度 (m)", fontsize=9.5)
-    ax_b.set_title("(b) 主力储层净砂厚与砂地比 (N/G) 对比", fontsize=11.3, fontweight="bold", pad=8)
+    ax_b.set_ylim(0, max(float(ves[sand_col].max()), float(rog[sand_col].max())) * 1.24)
+    ax_b.set_ylabel("纯砂岩累计井段长度 MD (m)", fontsize=9.5)
+    ax_b.set_title("(b) 主力储层纯砂岩累计井段长度（MD）与标注口径占比", fontsize=11.0, fontweight="bold", pad=8)
     ax_b.legend(loc="upper right", fontsize=8.3)
 
     # ---- (c) Lateral Sandstone Quality Variation ----
@@ -1326,7 +1337,7 @@ def plot_model_benchmark_and_leakage(
     acc_gap = (naive["accuracy"] - blind["accuracy"]) * 100
     mac_gap = (naive["macro_f1"] - blind["macro_f1"]) * 100
     ax.annotate(
-        f"虚高幻觉!\nAccuracy +{acc_gap:.1f}%\nMacro-F1 +{mac_gap:.1f}%",
+        f"虚高幻觉!\nAccuracy +{acc_gap:.1f} 个百分点\nMacro-F1 +{mac_gap:.1f} 个百分点",
         xy=(x[2] - w / 2, naive["macro_f1"] * 100 + 8),
         xytext=(x[2] + 0.35, 92),
         ha="center",
@@ -1522,8 +1533,8 @@ def plot_shap_feature_importance(
 def plot_blind_well_error_audit(
     blind_w14_df: pd.DataFrame,
     group_tops: pd.DataFrame,
-    well_id: str = "15/9-14",
-    depth_range: tuple[float, float] = (2350.0, 3576.0),
+    well_id: str = SHOWCASE_WELL,
+    depth_range: tuple[float, float] = SHOWCASE_DEPTH_RANGE,
     save_path: Path | str | None = None,
 ) -> plt.Figure:
     """Create a 7-track blind-well diagnostic log comparing true vs XGBoost lithofacies."""
