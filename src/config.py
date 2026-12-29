@@ -137,6 +137,7 @@ UNKNOWN_GROUP_CODE: float = -1.0
 # Versioned cache, OOF, metrics, model bundle, and CV split manifest paths
 # Official V2.1.1 outputs live in a fresh dedicated directory; V1 caches stay untouched.
 V2_RESULTS_DIR: Path = PROCESSED_DIR / "v2_1_1"
+V2_FIGURES_DIR: Path = FIGURES_DIR / "v2_1_1"
 CV_WELL_SPLITS_PATH: Path = V2_RESULTS_DIR / "cv_well_splits_v2.csv"
 PHASE3_V1_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results.pkl"
 PHASE3_V2_CACHE_PATH: Path = V2_RESULTS_DIR / "phase3_results_v2.pkl"
