@@ -1,51 +1,44 @@
 # North Sea Well-Log Facies & Reservoir Evaluation
 
-**基于挪威北海真实测井数据的岩相智能识别与储层精细评价（V2.0 第一阶段科研严谨性整改进行中）**
+**基于挪威北海真实测井数据的岩相智能识别、受控特征消融与储层精细评价**
 
-> **⚠️ V2.0 科研严谨性整改声明（阶段 1）**
-> 本仓库已通过 Git 标签 `v1.0` 完整保留初版代码、图件与实验结果。V2.0 第一阶段完成了实验控制统一、信息泄露排查修复、统计口径统一、厚度（累计测深井段长度 MD）积分升级与自动化测试（详阅 [docs/v2_audit_report.md](docs/v2_audit_report.md) 与 [CHANGELOG.md](CHANGELOG.md)）。
-> - **未重新运行受控实验前，下文保留的所有数值均明确标注为 V1.0 历史基线结果，未编造任何新的 V2.0 指标。**
-> - **V1.0 中“特征工程使 XGBoost Macro-F1 提升 +10.2 个百分点”等结论因超参数不一致（`160` vs `200` 棵树）、滑窗跨越未标注缺测区间与全局地层编码问题，现标记为待 V2.0 受控重跑验证。**
-> - **适用范围声明**：本项目特征工程采用单井完整曲线分位数统计与中心对称滑窗，属于**完整测井资料条件下的离线解释**，不等同于随钻实时预测（LWD/MWD）。
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Dataset: FORCE 2020](https://img.shields.io/badge/Dataset-FORCE%202020%20(118%20Wells)-1F618D)](https://zenodo.org/records/4351156)
+[![Tests: 27 passed](https://img.shields.io/badge/Pytest-27%20passed-27AE60)](tests/)
+[![Version: v2.2.1](https://img.shields.io/badge/Release-v2.2.1-C0392B)](https://github.com/wtznb319/north-sea-well-log-facies/releases)
 
-本项目是一个面向油气勘探方向的开源研究仓库，基于公开的 **FORCE 2020** 挪威北海真实测井与人工岩相标定数据集，构建从**测井数据质控（QC）→ 经典岩石物理评价 → 多井连井地层/砂体对比 → 防数据泄露机器学习岩相识别与地质误差剖析**的完整可复现研究流程。
+本项目是一个面向油气勘探方向的开源研究仓库，基于公开的 **FORCE 2020** 挪威北海 **118 口真实探井**（`2,337,639` 条原始完整测井网格行、`1,431,383` 条有效岩相标注采样点），构建从**测井数据质控（QC）→ 无标签全井岩石物理评价与 Block 15/9 连井对比 → 严格防数据泄露受控基准实验 → 地质上下文特征消融（`A`–`E`）与 `SHETLAND GP.` 等误报对齐排序诊断**的完整可复现研究流程，并配套 Streamlit 交互式测井工作台。
 
----
-
-## 一、研究背景与目标
-
-在油气勘探与储层评价中，岩相识别与物性评价是刻画沉积微相、预测优质储层“甜点”的基础工作。传统人工解释依赖专家经验且耗时较长，而直接套用“黑箱”机器学习模型往往忽略井间地质差异与数据泄露风险。
-
-本项目旨在完成以下四个核心目标：
-
-1. **规范化的测井数据质控与探索分析**：梳理原始 `.las` 文件的曲线覆盖率、缺失值分布、井径扩径与异常值特征。
-2. **扎实的经典岩石物理分析**：绘制单井综合测井柱状图与交会图（中子-密度、自然伽马-声波等），计算泥质含量 $V_{sh}$、孔隙度 $\phi$ 等参数，总结典型岩性测井响应规律。
-3. **多井连井对比与储层非均质性认识**：选取代表性井组开展连井地层/砂体对比，认识储层纵向叠置与横向展布特征。
-4. **严谨的“地质 + AI”岩相识别与可解释性**：严格按**井（Well）**划分训练集与验证集（避免同井相邻采样点泄露），使用 Random Forest / XGBoost 建模，并结合 SHAP 与地质知识深入剖析薄互层、过渡岩性的误判原因。
+> [!NOTE]
+> **研究里程碑与科学边界声明（当前正式版本：`v2.2.1`；初版基线完整保留于标签 `v1.0`）**
+> - **产物隔离**：V1.0 原始图件与缓存保留于 `figures/01..10.png` 及历史目录；V2.1.1 正式受控实验图件位于 `figures/v2_1_1/`；V2.2 / V2.2.1 消融与诊断图件位于 `figures/v2_2/`。
+> - **适用范围**：特征工程采用单井完整曲线分位数统计（P5/P95、中位数）与中心对称滑窗，属于**完整测井资料条件下的离线解释（offline full-well interpretation）**，不等同于随钻实时预测（LWD/MWD）。
+> - **厚度与任务口径**：文中所有纵向长度均为防重复、断缺测的**累计测深井段长度（MD）**，缺乏可靠井斜与地层产状数据时**不得称为地层真厚度（TST）**；`Vsh ≤ 0.40 & φe ≥ 0.10` 属于**候选储层物性筛选条件**，不得直接等同于纯砂岩岩性分类标准。
+> - **可解释性与诊断边界**：当前 TreeSHAP 仅基于包含 `15/9-14` 的**单个验证折分层抽样**，不代表全部 118 口井自然分布的全局解释；V2.2.1 等误报对齐利用验证折真实标签对齐 FP 上限，属于**观察性事后诊断（非可部署阈值）**。
 
 ---
 
-## 二、项目推进路线图
+## 一、版本演进与研究报告导航
 
-| 阶段 | 核心内容 | 状态 |
+| 版本 / 标签 | 核心里程碑 | 详尽报告 |
 | :--- | :--- | :--- |
-| **阶段 0：项目搭台** | 搭建 Python 3.12 (`uv`) 环境、初始化仓库结构、接入并校验 FORCE 2020 官方数据集 | [x] 已完成 |
-| **阶段 1：数据质控与成图** | 读取真实 `.las` 文件，统计曲线缺失与岩相分布，绘制单井综合测井柱状图与交会图 | [x] 已完成 |
-| **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [x] 已完成 |
-| **阶段 3：智能岩相识别与误差分析** | 按井交叉验证（GroupKFold），训练 RF/XGBoost，基于 SHAP 与地质原理解析误判 | [x] 已完成 |
-| **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告并构建 Streamlit 纯 Python 交互工作台 | [x] 已完成 |
-
-> 完整类期刊格式研究报告：[docs/research_report.md](docs/research_report.md)
+| **`v1.0`** *(tag)* | 初版全流程跑通、类期刊报告、Streamlit 工作台（保留作历史对照） | [docs/research_report.md](docs/research_report.md) |
+| **`v2.0`** | 第一阶段科研严谨性整改：统一超参数、折内编码、分段滑窗、分离物性筛选与岩性分类、MD 积分与 pytest | [docs/v2_audit_report.md](docs/v2_audit_report.md) |
+| **`v2.1`** | 正式训练前补丁：全井原始网格预处理、`SAMPLE_ID` 全程追溯、OOF Parquet 与折模型持久化、SHA-256 缓存签名 | [docs/v2_1_patch_report.md](docs/v2_1_patch_report.md) |
+| **`v2.1.1`** | 缓存与产物完整性加固 + **第一批 118 口井正式受控全量基准实验**（独立输出隔离） | [补丁报告](docs/v2_1_1_patch_report.md) · [全量实验报告](docs/v2_1_1_full_experiment_report.md) |
+| **`v2.2`** | 五组特征消融（`A`–`E`）、`SHETLAND GP.` 四口径二分类审计与 4 口重点井深度异常分析 | [docs/v2_2_ablation_and_shetland_report.md](docs/v2_2_ablation_and_shetland_report.md) |
+| **`v2.2.1`** *(latest)* | **`SHETLAND GP.` 等误报对齐与分折排序复核**（拆解工作点偏移 vs 排序退化，27 项测试全部通过） | [§6.3 补充诊断](docs/v2_2_ablation_and_shetland_report.md) · [CHANGELOG.md](CHANGELOG.md) |
 
 ---
 
-## 三、核心阶段成果预览（阶段 1）
+## 二、核心研究成果展示
 
-已完成 **118 口真实探井（1,431,383 条有效岩相标注采样点）** 的全量数据质控（QC）与经典测井成图：
+### 阶段 1：118 口井数据质控（QC）与经典测井特征
 
-- **严重类不均衡**：泥页岩（Shale）占 **61.3%**（877,043 点），砂岩占 **14.5%**，砂泥互层占 **12.6%**，而白云岩（0.17%）、硬石膏（0.13%）与结晶基底（0.01%）极罕见——后续建模必须使用**非对称地质惩罚矩阵 + Macro-F1**，而非单纯看 Accuracy。
-- **典型工程质控发现**：`PEF`（光电吸收指数）有 **4.17%（36,857 点）大于 15 b/e**（最高达 383.13），**可能受到井眼环境或钻井液（如潜在重晶石加重泥浆体系）影响**，具体成因尚需结合钻井液记录与完井资料进一步验证；阶段 2/3 对超出物理合理边界的异常值预先置为缺失值清洗。
-- **示范井 `15/9-14` 深部目的层特征清晰**：2676–3576 m 完整揭露 Rogaland、Shetland（白垩/灰岩低伽马段）、Cromer Knoll、Viking（典型高伽马暗色泥岩盖层/烃源岩段）至 Vestland（主力砂岩/砂泥互层储层段）。
+- **数据规模与状态诊断**：`118` 个原始 `.las` 文件 / `118` 口唯一探井，原始完整测井网格 `2,337,639` 行；其中有效岩相标注 **`1,431,383` 行**，无岩性标签但含有效测井曲线的 **`881,043` 行**在 V2.1+ 中全部保留参与全井物性基线、归一化与滑动窗口计算；原始 `.las` 中 `> 0.50 m` 深度缺口与重复深度均为 `0`。
+- **严重类不均衡**：泥页岩（`65000`）占 **61.27%**（`877,043` 点），砂岩（`30000`）占 **14.51%**（`207,704` 点），砂泥互层（`65030`）占 **12.63%**（`180,820` 点），而白云岩（`0.17%`）、硬石膏（`0.13%`）与结晶基底（`0.01%`，仅 1 口井）极罕见——因此建模评估必须结合 **FORCE 非对称惩罚矩阵 + 12 类 Macro-F1**，避免仅看 Accuracy。
+- **典型工程质控发现**：`PEF`（光电吸收指数）有 **4.17%（`36,857` 点）大于 15 b/e**（最高 `383.13`），**可能受到井眼环境或钻井液（如潜在重晶石加重泥浆体系）影响**，具体成因尚需结合钻井液记录与完井资料进一步验证；后续阶段对超出物理合理边界的异常值预先置缺清洗。
 
 ![FORCE 2020 测井数据集全局质控与特征概览](figures/01_dataset_qc_overview.png)
 
@@ -53,150 +46,166 @@
 
 ![FORCE 2020 主要岩相经典岩石物理三联交会图](figures/03_petrophysical_crossplots.png)
 
-### 核心阶段成果预览（阶段 2：岩石物理与 Block 15/9 五井连井对比 — *V1.0 历史基线，待 V2.0 重跑核验*）
+---
 
-- **任务边界澄清与“碳酸盐岩陷阱”定量审计（`15/9-14`, 2350–3576 m）**：`Vsh ≤ 0.40 & φe ≥ 0.10` 属于**候选储层物性筛选条件**，不能直接等同于纯砂岩岩性分类标准；下文指标系将其误作纯砂岩代理指标时的局限性审计。*(V1 口径差异说明：`notebooks/02` 对全井段 22,875 行计算 `GR P5/P95` 得到 5,117 点 / 精确率 33.8% / `SHETLAND` 1,107 点；`src/modeling.py` 对有标签 20,336 行计算得到 5,042 点 / 精确率 34.2% / `SHETLAND` 1,106 点，其中灰岩 `70000` 为 862 点、白垩岩 `70032` 为 160 点、泥灰岩 `80000` 为 84 点、纯碳酸盐岩合计 1,022 点；且 V1 默认 `phi_sh` 曾参考真实泥岩标签，V2.0 已修复。)*
-- **古新世 Heimdal 海底扇侧向尖灭（`ROGALAND GP.`，V1 固定步长 MD 估算）**：沿 31.1 km 剖面（`15/9-14 → 15/9-17`），砂岩累计测深井段长度（非地层真厚度 TST）由 `104.7 m` 减薄至 `20.1 m`（`15/9-23`），在 **`15/9-15` 为 `0 m`**，向北东又在 `15/9-13`（`96.7 m`）与 `15/9-17`（`95.3 m`）厚层发育。
-- **生储盖组合与现今测深起伏**：上覆 `VIKING GP.`（Draupne 组暗色泥岩）全区连续覆盖；下伏中侏罗统 `VESTLAND GP.` 在 `15/9-14` V1 估算砂岩累计井段长度 `185.3 m`（标注口径占比 **53.4%**），在 `15/9-15` **受不整合剥蚀缺失**（直接下伏三叠系 `HEGRE GP.`）；`VIKING GP.` 现今测深埋深（MD）由 `3176 m` 抬升至 `2712 m`（高差约 **464 m**）。
-- **井径扩径质控亮点**：`15/9-15` 在 `SHETLAND GP.` 与 `ROGALAND GP.` 扩径占比分别达 **52.6%** 和 **27.7%**，其余 4 口邻井几乎无扩径。
+### 阶段 2：无标签全井岩石物理评价与 Block 15/9 多井连井对比（V2.1.1 正式结果）
 
-![15/9-14 单井岩石物理评价与传统截止值陷阱](figures/04_well_15_9_14_petrophysics.png)
+- **全井无标签基线一致性核验（`15/9-14`，`2350–3576 m`）**：严格基于完整原始测井网格（`22,875` 行）先计算无标签物性参数（`GR P5 = 14.630042`，`GR P95 = 87.219177`，`phi_sh = 0.25`），再按 `SAMPLE_ID` 关联评价段 `8,046` 个有效标注点（真纯砂岩 `1,915` 点、真非砂岩 `6,131` 点）。
+- **“传统物性截止值作砂岩代理”的局限性审计**：`Vsh ≤ 0.40 & φe ≥ 0.10` 在该段筛出候选储层 **`5,117` 点**（累计 MD `777.71 m`）；若误用作纯砂岩分类代理，精确率仅 **`33.85%`**（F1 `49.26%`），并在 `SHETLAND GP.` 段产生 **`1,107` 个真实非砂岩误判**（灰岩 `861`、白垩岩 `160`、泥灰岩 `86`，纯碳酸盐岩 `1,021` 点）。
+- **Block 15/9 五井连井对比与标签覆盖率审计（累计测深 MD，非 TST）**：
+  - 古新世 **`ROGALAND GP.`**（Heimdal 海底扇砂体）由南西向北东呈现侧向尖灭与再发育：`104.73 m`（`15/9-14`）→ `20.06 m`（`15/9-23`）→ **`0.00 m`**（`15/9-15`）→ `96.67 m`（`15/9-13`）→ `95.30 m`（`15/9-17`）；
+  - 中侏罗统 **`VESTLAND GP.`** 在 `15/9-14` 纯砂岩 `185.29 m`（标签覆盖率 `99.24%`，标注口径 `53.39%` / 观测口径 `52.99%`），在 `15/9-23` 标签覆盖率为 **`91.13%`**（显式区分标注口径 **`26.00%`** 与观测口径 **`23.69%`**），在 **`15/9-15` 缺失**。
 
-![Block 15/9 五井连井地层与砂体对比剖面](figures/05_well_correlation_block_15_9.png)
+![V2.1.1 15/9-14 单井岩石物理评价与传统截止值陷阱](figures/v2_1_1/04_well_15_9_14_petrophysics.png)
 
-![Block 15/9 主力地层岩石物理特征与储层非均质性定量评价](figures/06_block_15_9_heterogeneity.png)
+![V2.1.1 Block 15/9 五井连井地层与砂体对比剖面](figures/v2_1_1/05_well_correlation_block_15_9.png)
 
-### 核心阶段成果预览（阶段 3：地质 + AI 岩相识别、SHAP 与盲井误差剖析 — *V1.0 历史基线，待 V2.0 受控重跑验证*）
-
-- **数据泄露幻觉定量警示（V1.0 历史结果）**：同井随机 5 折交叉验证在相同模型下得到 Accuracy **87.8%**、Macro-F1 **80.6%**、惩罚代价 **0.319**；而严格按井分组盲测（`StratifiedGroupKFold`）真实泛化性能为 Accuracy **76.0%**、Macro-F1 **48.6%**、惩罚代价 **0.609**——随机划分凭空制造了 **Accuracy +11.8 个百分点、Macro-F1 +32.0 个百分点** 的虚高幻觉！
-- **全量 118 口井（1,431,383 点）5 折盲井模型对比（V1.0 历史基线，注意：`XGBoost Raw` 为 `n_estimators=160`，`XGBoost +Geo` 为 `n_estimators=200`，且特征数为 28 维而非 V1 文本误写的 27 维；待 V2.0 统一超参数重跑验证）**：
-
-| 模型 | Accuracy | Weighted-F1 | Sandstone-F1 | Macro-F1 (12类) | FORCE 平均惩罚代价 ↓ |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression (Raw Logs) | 71.2% | 65.2% | 58.5% | 34.7% | 0.794 |
-| Random Forest (Raw Logs) | 73.9% | 70.5% | 72.1% | 41.4% | 0.686 |
-| XGBoost (Raw Point Logs, V1: 160 trees) | 73.6% | 70.9% | 72.9% | 37.5% | 0.683 |
-| **XGBoost (+Geo Context, V1: 200 trees)** | **75.7%** | **73.7%** | **76.0%** | **47.7%** | **0.618** |
-
-- **`15/9-14` 盲井对比（2350–3576 m，V1.0 历史基线，待 V2.0 受控重跑验证）**：
-  - 传统物性截止值（作纯砂岩代理指标审计）：精确率 **34.2%**、F1 **49.6%**，`SHETLAND GP.` 真实非砂岩误判 **1,106 点**（占预测阳性 **21.94%**，其中灰岩 `862`、白垩岩 `160`、泥灰岩 `84`，纯碳酸盐岩 `1,022` 点）；
-  - 盲井 XGBoost（纯砂岩岩性分类，V1 缓存）：精确率 **73.8%（+39.6 个百分点）**、F1 **79.3%（+29.7 个百分点）**，`SHETLAND GP.` 真实非砂岩误判 **0 点（占预测阳性 0.00%）**。
-- **误差剖析与 SHAP 解释边界**：`砂泥互层 ↔ 泥页岩` 与 `砂岩 → 泥页岩` 三类过渡带误判合计贡献 **51.8%** 的总惩罚代价（源于薄互层测井垂向平均效应，V1.0 历史结果）；极罕见**结晶基底**仅见于 1 口井（141 点），盲测召回率为 0%。**TreeSHAP 范围说明**：当前展示的 SHAP 仅基于包含 `15/9-14` 的**单个验证折分层抽样**（每类最多 280 点，合计 2,500 点），在五折自然分布 SHAP 尚未完成前，**不得将其表述为全部 118 口井自然分布的全局解释**。该抽样结果提示 `GROUP_CODE`、`ND_CROSSOVER`、`CALI`/`GR` 与 `DTC`/`DTC_roll11_std` 等特征具有较高局部贡献度（注：V1 历史模型，待 V2 受控重跑验证）。
-
-![防数据泄露验证与 118 口井 5 折盲井模型对比](figures/07_model_benchmark_and_leakage.png)
-
-![XGBoost 盲测混淆矩阵与 Top 10 惩罚代价误差对](figures/08_confusion_and_penalty_matrix.png)
-
-![盲井 XGBoost 模型 TreeSHAP 岩石物理可解释性分析](figures/09_shap_feature_importance.png)
-
-![示范井 15/9-14 盲井诊断审计](figures/10_blind_well_15_9_14_error_audit.png)
+![V2.1.1 Block 15/9 主力地层岩石物理特征与储层非均质性定量评价](figures/v2_1_1/06_block_15_9_heterogeneity.png)
 
 ---
 
-## 四、仓库结构
+### 阶段 3：V2.1.1 防数据泄露审计与 118 口井正式受控基准
+
+- **数据泄露幻觉定量审计**（等距 1/3 采样，`n_eval = 477,128`，相同 `n_estimators=120`）：随机 5 折交叉验证（同井相邻点泄露）得到 Accuracy **`87.82%`**、Macro-F1 **`80.84%`**、平均惩罚 **`0.3187`**；严格按井分组盲测（`StratifiedGroupKFold`）真实泛化为 Accuracy **`76.15%`**、Macro-F1 **`48.81%`**、惩罚 **`0.6064`**——随机划分凭空制造了 **Accuracy `+11.67` 个百分点、Macro-F1 `+32.03` 个百分点** 的虚高幻觉。
+- **全量 118 口井（`n_eval = 1,431,383`）受控基准对比**（`XGBoost Raw` 与 `+Geo` 统一 `n_estimators=200`、相同五折井划分、种子 `42+fold_i`、原生 NaN 处理、无样本权重）：
+
+| 模型 | 特征维数 | Accuracy | Weighted-F1 | Sandstone-F1 | Macro-F1 (12类) | FORCE 平均惩罚代价 ↓ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Logistic Regression (Raw Logs)* | 10 | 71.23% | 65.21% | 58.53% | 34.67% | 0.7935 |
+| Random Forest (Raw Logs)* | 10 | 73.95% | 70.50% | 72.05% | 41.39% | 0.6857 |
+| XGBoost (Raw Point Logs, 200 trees) | 10 | 73.53% | 70.87% | 72.87% | 37.42% | 0.6845 |
+| **XGBoost (+Geo Context, 200 trees)** | **28** | **76.00%** | **74.10%** | **76.08%** | **48.74%** | **0.6091** |
+
+*\*注：LR 按既定基线使用每折 `150,000` 行子样本（5 折均触发 `lbfgs max_iter=200` 未收敛警告，未额外调参）；RF 使用 `max_samples=0.25`。受控对比 `XGB Geo − Raw`：Accuracy **`+2.48`** 个百分点、Macro-F1 **`+11.32`** 个百分点、Sandstone-F1 **`+3.21`** 个百分点、平均惩罚 **`−0.0754`（相对 `−11.01%`）**；逐井维度 **99 口井惩罚改善、19 口井恶化**。*
+
+- **示范井 `15/9-14`（`2350–3576 m`，Fold 4 盲测）**：纯砂岩分类中 `XGB Geo` 精确率 **`74.25%`**、F1 **`79.63%`**，`SHETLAND GP.` 非砂岩误判 **`0` 点**（`XGB Raw` 精确率 `56.76%`、F1 `69.26%`、`SHETLAND` 误判 `268` 点）。
+- **不利现象与误差剖析**：`砂泥互层→泥页岩`（`27.94%`）、`泥页岩→砂泥互层`（`12.57%`）与 `砂岩→泥页岩`（`11.62%`）合计占总惩罚代价 **`52.12%`**；**结晶基底**仅见于 1 口井（盲测召回 `0.00%`）；白云岩 Geo 召回率仍仅 `2.09%`。**TreeSHAP 仅基于 Fold 4 分层抽样**，不得表述为全量自然分布全局解释。
+
+![V2.1.1 防数据泄露验证与 118 口井 5 折盲井模型对比](figures/v2_1_1/07_model_benchmark_and_leakage.png)
+
+![V2.1.1 XGBoost 盲测混淆矩阵与 Top 10 惩罚代价误差对](figures/v2_1_1/08_confusion_and_penalty_matrix.png)
+
+![V2.1.1 单验证折分层抽样 TreeSHAP 特征重要性](figures/v2_1_1/09_shap_feature_importance.png)
+
+![V2.1.1 示范井 15/9-14 盲井诊断审计](figures/v2_1_1/10_blind_well_15_9_14_error_audit.png)
+
+---
+
+### 阶段 4：V2.2 特征消融（`A`–`E`）、`SHETLAND GP.` 漏判研究与 V2.2.1 等误报排序诊断
+
+严格复用 V2.1.1 特征表、五折井划分与已存 `A`/`E` OOF，**仅新增训练 `B`/`C`/`D`**（统一 200 棵树，总耗时 `133.49 s`，且自动化测试确认 `E \ D == {"GROUP_CODE"}`）：
+
+| 组别 | 特征构成（维数） | Accuracy (主) | 12 类 Macro-F1 (主) | Sandstone-F1 (主) | FORCE 惩罚 (主, ↓) | 三类碎屑岩均值 F1 (辅)* | 去蒸发岩 10 类 F1 (辅)* |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **A** | 原始测井（10维，复用 V2.1.1） | 73.53% | 37.42% | 72.87% | 0.6845 | 61.42% | 34.50% |
+| **B** | A + 岩石物理/单井归一（15维） | 73.87% | 37.83% | 73.06% | 0.6743 | 62.05% | 34.75% |
+| **C** | A + 纵向邻域滑窗（22维） | 74.05% | 41.96% | 73.12% | 0.6702 | 61.82% | 35.71% |
+| **D** | 全部增强，**不含 `GROUP_CODE`**（27维） | 74.53% | 43.11% | 73.08% | 0.6585 | 62.52% | 37.11% |
+| **E** | **D + `GROUP_CODE`**（28维，复用 V2.1.1） | **76.00%** | **48.74%** | **76.08%** | **0.6091** | **64.88%** | **41.95%** |
+
+*\*辅助指标仅用于拆解增量来源，不替代官方 12 类 Macro-F1。`A → E` 的 `+11.32` 个百分点 Macro-F1 增量中，**石盐（4 井）+ 硬石膏（10 井）贡献了 `+5.11` 个百分点（`45.13%`）**；`D → E` 中两类蒸发岩占 `28.40%`，且全区 **92 口井惩罚改善、26 口井恶化**。*
+
+**核心新发现（诚实保留不利结果与反例）：**
+1. **`SHETLAND GP.` 内部 `D → E` 双向权衡**（`n=308,316`，真砂岩 `3,615` 点、占 `1.17%`）：加入 `GROUP_CODE` 使非砂岩 FP 从 **`10,931` 骤降至 `2,570`**（FPR `3.59% → 0.84%`），但真砂岩 TP 同步从 **`969` 骤降至 `304`**（Recall `26.81% → 8.41%`）；34 口含砂井逐井净变化中，`A → D` 为 **15 升 / 16 平 / 3 降**，而 **`D → E` 为 0 升 / 15 平 / 19 降**。此外 **`CROMER KNOLL GP.`**（95 井、`65,742` 点）在 `D → E` 后也出现 Accuracy **`−2.03`** 个百分点、砂岩 F1 **`−8.62`** 个百分点的明显恶化。
+2. **拒绝单一归因（4 口重点井审计）**：
+   - `15/9-14`（无真砂岩）：正面清除假阳性（`A=268 → D=137 → E=0`；注：`BS` 100% 缺失，`washout=0.0%` 不得解读为井壁规则）；
+   - `25/10-10`（厚砂体，最大 MD `31.31 m`）：`A=380 → D=424 → E=96`，**`D → E` 为主跌段**（但砂岩本身 `GR~77 API`、`PEF~5.31 b/e`）；
+   - `34/12-1`（薄互层，中位 MD `0.91 m`）：`A=162 → B=25 → C=140 → D=34 → E=0`，**主跌发生在 `A → B`（`−137`）** 而非仅 `D → E`（`−34`）；
+   - `34/8-7 R`（无 `SHETLAND GP.`，`PEF` 100% 缺失、`CALI > BS` 占比 `84.39%`）：惩罚 `A=0.6774 → B=0.9932 → D=1.0038 → E=1.0072`，**`E − D` 仅 `+0.0034`**，退化主要源于 `B`/`D` 特征与严重井眼/缺测条件耦合。
+3. **V2.2.1 等误报对齐与分折排序诊断（观察性事后诊断，非可部署阈值）**：回放已落盘折模型对齐 `FP=10,931` 后，`E`（分差）TP 由 `304` 恢复至 **`853`**（工作点下移解释原 `−665` 差距中的 **`82.6%`**，剩余 `−116`）；`E@10931` 平均 FORCE 惩罚 **`0.5813`** 仍优于 `D_argmax`（`0.6364`）。分折 `FPR ≈ 1.0%` 下，**折 1–4 均 `E > D`，仅折 0（含 `25/10-10` 与 `34/2-4`）`D` 占优**（`369 vs 198`）；同时仅在 34 口含砂井内部排序时 `D` 概率 AP（`0.1554`）高于 `E`（`0.1187`）。
+
+![V2.2 五组特征消融主/辅指标与 FORCE 惩罚对比](figures/v2_2/01_ablation_overall_performance.png)
+
+![V2.2 SHETLAND GP. 内部 Recall 与 FPR 权衡](figures/v2_2/04_shetland_recall_vs_fpr_tradeoff.png)
+
+![V2.2 34 口含砂 SHETLAND 井 A/D/E 逐井对比](figures/v2_2/05_shetland_34_sand_wells_comparison.png)
+
+![V2.2 25/10-10 典型砂岩漏判井段 10 道综合诊断图](figures/v2_2/06_well_25_10_10_shetland_diagnostic.png)
+
+![V2.2.1 SHETLAND GP. 等误报对齐与分折排序诊断](figures/v2_2/10_shetland_matched_fp_and_fold_ranking.png)
+
+---
+
+## 三、仓库结构
 
 ```text
 north-sea-well-log-facies/
-├── README.md                 # 项目主页：研究背景、路线图、成果图展示与复现指南
-├── LICENSE                   # 代码开源协议（MIT）
-├── pyproject.toml            # Python 项目配置（Requires Python 3.12）
-├── requirements.txt          # 依赖包清单
-├── .python-version           # 固定 Python 版本 3.12
-├── data/
-│   ├── raw/                  # 原始 FORCE 2020 数据（不提交至 Git，由脚本自动下载）
-│   └── processed/            # 清洗缓存（well_summary.csv / all_wells_labeled.pkl，不提交至 Git）
-├── app.py                    # Streamlit 纯 Python 交互式测井与盲井诊断工作台
+├── README.md                          # 项目主页（V2.1.1 / V2.2 / V2.2.1 正式成果展示）
+├── CHANGELOG.md                       # 完整中文版本修改日志（v1.0 → v2.2.1）
+├── LICENSE                            # MIT 开源协议
+├── pyproject.toml                     # Python 项目配置（Requires Python 3.12）
+├── requirements.txt                   # 依赖包清单（含 pyarrow）
+├── app.py                             # Streamlit 纯 Python 交互式测井与盲井诊断工作台
+├── data/                              # 原始与处理产物（gitignored，仅保留 .gitkeep）
+│   ├── raw/                           # FORCE 2020 官方文件与 .las（由下载脚本获取）
+│   └── processed/                     # v2_1_1/ 与 v2_2/ 隔离缓存、OOF、模型包与 CSV 汇总
 ├── notebooks/
-│   ├── 01_data_qc_and_eda.ipynb              # 阶段 1：全局 QC、岩相分布、单井图与交会图分析
-│   ├── 02_petrophysics_and_correlation.ipynb # 阶段 2：岩石物理评价与 Block 15/9 五井连井对比
-│   └── 03_ml_facies_and_error.ipynb          # 阶段 3：防泄露盲井 ML、SHAP 解释与误差剖析
+│   ├── 01_data_qc_and_eda.ipynb              # 阶段 1：全局 QC、岩相分布与交会图
+│   ├── 02_petrophysics_and_correlation.ipynb # 阶段 2：无标签全井物性与 Block 15/9 连井对比
+│   └── 03_ml_facies_and_error.ipynb          # 阶段 3：受控 118 井基准、OOF/模型持久化与 SHAP
 ├── src/
-│   ├── __init__.py
-│   ├── config.py             # 路径、官方岩相编码常量、集中实验超参数与 Matplotlib 样式
-│   ├── evaluation.py         # V2.0 统一评价函数与 SHETLAND 真实非砂岩假阳性细拆审计
-│   ├── data_loader.py        # LAS 解析、NPD 地层挂载、惩罚矩阵读取与缓存构建
-│   ├── petrophysics.py       # 曲线清洗、无标签 phi_sh、候选储层筛选与缺测感知 MD 长度积分
-│   ├── modeling.py           # 分段滑窗、折内编码、五折井划分持久化、受控盲井 CV 与 TreeSHAP
-│   ├── plotting.py           # 出版级 QC、单井、交会图、连井、模型评估与盲井诊断图
-│   └── download_data.py      # 从 Zenodo 官方源自动下载并解压 FORCE 2020 数据
-├── tests/
-│   └── test_v2_rigor.py      # V2.0 科研严谨性自动化测试（9 项核心测试）
-├── CHANGELOG.md              # 中文版本修改日志（v1.0 → v2.0-stage1）
-├── figures/                  # 11 张 300 DPI 高清科研成图（01 ~ 10）
-│   ├── 01_dataset_qc_overview.png
-│   ├── 02_well_15_9_14_composite_log.png
-│   ├── 02b_well_15_9_14_reservoir_zoom.png
-│   ├── 03_petrophysical_crossplots.png
-│   ├── 04_well_15_9_14_petrophysics.png
-│   ├── 05_well_correlation_block_15_9.png
-│   ├── 06_block_15_9_heterogeneity.png
-│   ├── 07_model_benchmark_and_leakage.png
-│   ├── 08_confusion_and_penalty_matrix.png
-│   ├── 09_shap_feature_importance.png
-│   └── 10_blind_well_15_9_14_error_audit.png
-├── docs/
-    ├── research_report.md         # 类核心期刊格式研究报告（V1.0 历史结果与 V2 整改声明）
-    ├── v2_audit_report.md         # V2.0 科研严谨性整改与审计报告
-    └── v2_1_patch_report.md       # V2.1 正式训练前补丁报告
+│   ├── config.py                      # 路径、版本隔离、官方编码常量、超参数与绘图样式
+│   ├── data_loader.py                 # LAS 解析、SAMPLE_ID 生成、地层挂载与惩罚矩阵读取
+│   ├── petrophysics.py                # 清洗、无标签 phi_sh、候选储层筛选与缺测感知 MD 积分
+│   ├── evaluation.py                  # 统一评价函数与 SHETLAND 真实非砂岩假阳性细拆
+│   ├── modeling.py                    # 全井特征网格、缓存清单与指纹、折模型持久化、受控 CV 与 SHAP
+│   ├── ablation_v2_2.py               # V2.2 五组特征消融（A–E）、四口径审计与重点井分析
+│   ├── shetland_ranking_audit.py      # V2.2.1 等误报对齐回放与分折排序诊断（无重训）
+│   ├── plotting.py                    # 阶段 1–3 出版级科研图件
+│   ├── plotting_v2_2.py               # V2.2 / V2.2.1 全部 10 张专题研究图件
+│   └── download_data.py               # 从 Zenodo 官方源自动下载并解压 FORCE 2020 数据
+├── tests/                             # 27 项自动化测试（pytest）
+│   ├── test_v2_rigor.py               # V2.0 核心严谨性测试（9 项）
+│   ├── test_v2_1_integration.py       # V2.1 真实井端到端集成测试（6 项）
+│   ├── test_v2_1_1_cache_regression.py# V2.1.1 缓存/指纹/完整性回归测试（6 项）
+│   └── test_v2_2_ablation.py          # V2.2 / V2.2.1 消融、混淆口径与等误报测试（6 项）
+├── figures/
+│   ├── 01..10.png                     # 阶段 1 与 V1.0 历史基线成图（完整保留）
+│   ├── v2_1_1/04..10.png              # V2.1.1 正式受控实验成图（7 张）
+│   └── v2_2/01..10.png                # V2.2 / V2.2.1 消融与 SHETLAND 诊断成图（10 张）
+└── docs/                              # 全套中文审计与实验报告
+    ├── research_report.md
+    ├── v2_audit_report.md
+    ├── v2_1_patch_report.md
+    ├── v2_1_1_patch_report.md
+    ├── v2_1_1_full_experiment_report.md
+    └── v2_2_ablation_and_shetland_report.md
 ```
 
 ---
 
-## 五、快速开始（复现环境）
-
-本项目使用 [`uv`](https://docs.astral.sh/uv/) 管理 Python 3.12 虚拟环境，避免系统多版本 Python 冲突。
-
-### 1. 创建虚拟环境并安装依赖
+## 四、快速开始（复现环境）
 
 ```powershell
-# 在项目根目录运行
+# 1. 创建 Python 3.12 虚拟环境（推荐使用 uv）
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
-# 注册 Jupyter 内核
-.venv\Scripts\python.exe -m ipykernel install --user --name north-sea-facies --display-name "Python 3.12 (North Sea Facies)"
-```
-
-### 2. 下载官方 FORCE 2020 数据集
-
-```powershell
-# 下载全部 5 个官方文件（约 162 MB）并解压 .las 文件至 data/raw/las/
+# 2. 下载 FORCE 2020 官方数据集（约 162 MB）并解压至 data/raw/las/
 .venv\Scripts\python.exe src/download_data.py
+# 若触发 Zenodo 人机验证，手动下载 5 个文件到 data/raw/ 后执行：
+# .venv\Scripts\python.exe src/download_data.py --extract-only
 
-# 若仅想先查看 Zenodo 元数据与文件清单
-.venv\Scripts\python.exe src/download_data.py --metadata-only
-```
+# 3. 运行全套 27 项自动化测试
+.venv\Scripts\pytest.exe -v tests\
 
-> **提示（若自动下载触发 Zenodo HTTP 403 / 人机验证）**：请在浏览器打开官方页面 [`https://zenodo.org/records/4351156`](https://zenodo.org/records/4351156)，完成验证后手动将 5 个文件下载放到 `data/raw/` 目录，再运行本地解压命令：
->
-> ```powershell
-> .venv\Scripts\python.exe src/download_data.py --extract-only
-> ```
+# 4. 复现 V2.2 特征消融（仅新训 B/C/D，复用 V2.1.1 A/E）与 V2.2.1 等误报回放（无重训）
+.venv\Scripts\python.exe src/ablation_v2_2.py
+.venv\Scripts\python.exe src/shetland_ranking_audit.py
 
-### 3. 启动 JupyterLab
-
-```powershell
+# 5. 启动 JupyterLab 或 Streamlit 交互工作台
 .venv\Scripts\jupyter-lab.exe
-```
-
-在 Notebook 右上角选择内核 `Python 3.12 (North Sea Facies)` 即可运行。
-
-### 4. 启动交互式网页 Demo（Streamlit）
-
-```powershell
 .venv\Scripts\streamlit.exe run app.py
 ```
 
-浏览器将自动打开 4 标签页交互式测井工作台（支持切换井名、动态调节 $V_{sh}$ 与 $\phi_e$ 截止值、查看连井对比、盲井基准与 `15/9-14` 诊断）。
-
 ---
 
-## 六、数据来源、授权与引用
+## 五、数据来源、授权与引用
 
-本仓库**不包含**任何涉密数据，也不直接打包上传大体积原始 `.las` 文件。所有原始测井与岩相标定数据均来自公开科研数据集 **FORCE 2020**：
+本仓库**不包含**任何涉密数据，也不直接打包上传大体积原始 `.las`、`parquet` 或模型权重文件。原始测井与岩相标定数据均来自公开数据集 **FORCE 2020**：
 
 - **Zenodo 官方归档（CC-BY 4.0）**：`https://zenodo.org/records/4351156`（DOI: [`10.5281/zenodo.4351156`](https://doi.org/10.5281/zenodo.4351156)）
 - **原始测井数据授权**：挪威政府 / Norwegian Offshore Directorate（原 NPD），遵循 **NOLD 2.0** 开放数据许可协议。
-- **官方竞赛文档与代码仓库**：[bolgebrygg/Force-2020-Machine-Learning-competition](https://github.com/bolgebrygg/Force-2020-Machine-Learning-competition)
+- **官方竞赛仓库**：[bolgebrygg/Force-2020-Machine-Learning-competition](https://github.com/bolgebrygg/Force-2020-Machine-Learning-competition)
 
-如使用本仓库的公开数据流程，请按上述 Zenodo DOI 与官方仓库同时标注引用。本仓库自身代码采用 [MIT License](LICENSE) 开源。
+本仓库自身代码采用 [MIT License](LICENSE) 开源。
