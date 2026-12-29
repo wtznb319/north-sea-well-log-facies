@@ -27,9 +27,11 @@
 | **阶段 1：数据质控与成图** | 读取真实 `.las` 文件，统计曲线缺失与岩相分布，绘制单井综合测井柱状图与交会图 | [x] 已完成 |
 | **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [x] 已完成 |
 | **阶段 3：智能岩相识别与误差分析** | 按井交叉验证（GroupKFold），训练 RF/XGBoost，基于 SHAP 与地质原理解析误判 | [x] 已完成 |
-| **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告、整理高清图件与答辩 PPT（可选上线 Streamlit 交互 Demo） | [ ] 下一步 |
+| **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告、整理复试 PPT 提纲/高频问答及 Streamlit 交互 Demo | [x] 已完成 |
 
-> 详细学习节奏与技能对照见 [docs/roadmap.md](docs/roadmap.md)。
+> - 完整类期刊格式研究报告：[docs/research_report.md](docs/research_report.md)  
+> - 考研复试 PPT 蓝图、导师高频 12 问、简历 STAR 与套磁模板：[docs/interview_defense_guide.md](docs/interview_defense_guide.md)  
+> - 详细分阶段学习与科研路线：[docs/roadmap.md](docs/roadmap.md)
 
 ---
 
@@ -99,6 +101,7 @@ north-sea-well-log-facies/
 ├── data/
 │   ├── raw/                  # 原始 FORCE 2020 数据（不提交至 Git，由脚本自动下载）
 │   └── processed/            # 清洗缓存（well_summary.csv / all_wells_labeled.pkl，不提交至 Git）
+├── app.py                    # Streamlit 纯 Python 交互式测井与盲井诊断工作台
 ├── notebooks/
 │   ├── 01_data_qc_and_eda.ipynb              # 阶段 1：全局 QC、岩相分布、单井图与交会图分析
 │   ├── 02_petrophysics_and_correlation.ipynb # 阶段 2：岩石物理评价与 Block 15/9 五井连井对比
@@ -111,7 +114,7 @@ north-sea-well-log-facies/
 │   ├── modeling.py           # 地质特征工程、防泄露盲井 CV（自动 CUDA/CPU）、TreeSHAP
 │   ├── plotting.py           # 出版级 QC、单井、交会图、连井、模型评估与盲井诊断图
 │   └── download_data.py      # 从 Zenodo 官方源自动下载并解压 FORCE 2020 数据
-├── figures/
+├── figures/                  # 11 张 300 DPI 高清科研成图（01 ~ 10）
 │   ├── 01_dataset_qc_overview.png
 │   ├── 02_well_15_9_14_composite_log.png
 │   ├── 02b_well_15_9_14_reservoir_zoom.png
@@ -124,7 +127,9 @@ north-sea-well-log-facies/
 │   ├── 09_shap_feature_importance.png
 │   └── 10_blind_well_15_9_14_error_audit.png
 └── docs/
-    └── roadmap.md            # 分阶段科研与 Python 学习路线
+    ├── roadmap.md                 # 分阶段科研与 Python 学习路线
+    ├── research_report.md         # 类核心期刊格式完整研究报告（中英文摘要）
+    └── interview_defense_guide.md # 考研复试 PPT 提纲、12 问问答、简历与套磁模板
 ```
 
 ---
@@ -167,6 +172,14 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```
 
 在 Notebook 右上角选择内核 `Python 3.12 (North Sea Facies)` 即可运行。
+
+### 4. 启动交互式网页 Demo（Streamlit）
+
+```powershell
+.venv\Scripts\streamlit.exe run app.py
+```
+
+浏览器将自动打开 4 标签页交互式测井工作台（支持切换井名、动态调节 $V_{sh}$ 与 $\phi_e$ 截止值、查看连井对比、盲井基准与 `15/9-14` 诊断）。
 
 ---
 

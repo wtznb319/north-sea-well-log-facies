@@ -12,3 +12,4 @@ jupyterlab>=4.2
 ipykernel>=6.29
 requests>=2.32
 tqdm>=4.66
+streamlit>=1.38
