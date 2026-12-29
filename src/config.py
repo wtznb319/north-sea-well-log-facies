@@ -135,23 +135,24 @@ THICKNESS_GAP_THRESHOLD_M: float = 0.50
 UNKNOWN_GROUP_CODE: float = -1.0
 
 # Versioned cache, OOF, metrics, model bundle, and CV split manifest paths
-# (preserve V1 caches untouched)
-CV_WELL_SPLITS_PATH: Path = PROCESSED_DIR / "cv_well_splits_v2.csv"
+# Official V2.1.1 outputs live in a fresh dedicated directory; V1 caches stay untouched.
+V2_RESULTS_DIR: Path = PROCESSED_DIR / "v2_1_1"
+CV_WELL_SPLITS_PATH: Path = V2_RESULTS_DIR / "cv_well_splits_v2.csv"
 PHASE3_V1_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results.pkl"
-PHASE3_V2_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results_v2.pkl"
-SUPERVISED_FEATURES_V2_PATH: Path = PROCESSED_DIR / "supervised_features_v2.parquet"
-OOF_PREDICTIONS_V2_PATH: Path = PROCESSED_DIR / "oof_predictions_v2.parquet"
-PER_WELL_METRICS_V2_PATH: Path = PROCESSED_DIR / "per_well_metrics_v2.csv"
-PER_LITHOLOGY_METRICS_V2_PATH: Path = PROCESSED_DIR / "per_lithology_metrics_v2.csv"
-PER_GROUP_METRICS_V2_PATH: Path = PROCESSED_DIR / "per_group_metrics_v2.csv"
-MODELS_V2_DIR: Path = PROCESSED_DIR / "models_v2"
+PHASE3_V2_CACHE_PATH: Path = V2_RESULTS_DIR / "phase3_results_v2.pkl"
+SUPERVISED_FEATURES_V2_PATH: Path = V2_RESULTS_DIR / "supervised_features_v2.parquet"
+OOF_PREDICTIONS_V2_PATH: Path = V2_RESULTS_DIR / "oof_predictions_v2.parquet"
+PER_WELL_METRICS_V2_PATH: Path = V2_RESULTS_DIR / "per_well_metrics_v2.csv"
+PER_LITHOLOGY_METRICS_V2_PATH: Path = V2_RESULTS_DIR / "per_lithology_metrics_v2.csv"
+PER_GROUP_METRICS_V2_PATH: Path = V2_RESULTS_DIR / "per_group_metrics_v2.csv"
+MODELS_V2_DIR: Path = V2_RESULTS_DIR / "models_v2"
 BLOCK_15_9_V1_SUMMARY_PATH: Path = PROCESSED_DIR / "block_15_9_reservoir_summary.csv"
-BLOCK_15_9_V2_SUMMARY_PATH: Path = PROCESSED_DIR / "block_15_9_reservoir_summary_v2.csv"
+BLOCK_15_9_V2_SUMMARY_PATH: Path = V2_RESULTS_DIR / "block_15_9_reservoir_summary_v2.csv"
 
-# Centralized controlled ML experiment configuration (V2.1)
+# Centralized controlled ML experiment configuration (V2.1.1)
 # Both XGBoost (Raw Point Logs) and XGBoost (+Geo Context) MUST share xgb_controlled_params.
 EXPERIMENT_CONFIG: dict[str, object] = {
-    "version": "v2.1",
+    "version": "v2.1.1",
     "n_splits": 5,
     "random_state": 42,
     "sample_weight": None,
@@ -159,6 +160,8 @@ EXPERIMENT_CONFIG: dict[str, object] = {
     "feature_grid_policy": "full_raw_well_before_label_filter",
     "petrophysics_baseline_policy": "full_raw_well_label_free_high_vsh",
     "rolling_gap_threshold_m": ROLLING_GAP_THRESHOLD_M,
+    "rolling_short_window": 11,
+    "rolling_long_window": 51,
     "xgb_controlled_params": {
         "n_estimators": 200,
         "max_depth": 6,
@@ -196,32 +199,38 @@ EXPERIMENT_CONFIG: dict[str, object] = {
 def resolve_project_artifacts(
     processed_dir: Path = PROCESSED_DIR,
     preferred_version: str = "auto",
+    v2_subdir: str = "v2_1_1",
 ) -> dict[str, object]:
     """Resolve V1/V2 processed artifacts consistently without silent version mixing.
 
-    Parameters
-    ----------
-    processed_dir : Path
-        Directory containing processed caches/tables (default ``PROCESSED_DIR``).
-    preferred_version : {"auto", "v2", "v1"}
-        - ``"auto"``: prefer V2 artifacts when available, fall back per artifact to V1,
-          and explicitly flag partial/mixed state.
-        - ``"v2"``: select V2 artifacts only (missing ones are ``None``).
-        - ``"v1"``: select preserved V1 historical artifacts only.
+    Checks ``processed_dir / v2_subdir / <name>`` first for V2 artifacts, falling back
+    to flat ``processed_dir / <name>`` for compatibility with legacy/temp layouts.
     """
     if preferred_version not in {"auto", "v2", "v1"}:
         raise ValueError(f"Unsupported preferred_version='{preferred_version}'. Use 'auto', 'v2', or 'v1'.")
 
     p_dir = Path(processed_dir)
-    p3_v2 = p_dir / "phase3_results_v2.pkl"
+    v2_dir = p_dir / v2_subdir
+
+    def _locate_v2(filename: str) -> Path:
+        sub_p = v2_dir / filename
+        if sub_p.exists():
+            return sub_p
+        flat_p = p_dir / filename
+        if flat_p.exists():
+            return flat_p
+        return sub_p
+
+    p3_v2 = _locate_v2("phase3_results_v2.pkl")
     p3_v1 = p_dir / "phase3_results.pkl"
-    b15_v2 = p_dir / "block_15_9_reservoir_summary_v2.csv"
+    b15_v2 = _locate_v2("block_15_9_reservoir_summary_v2.csv")
     b15_v1 = p_dir / "block_15_9_reservoir_summary.csv"
-    oof_v2 = p_dir / "oof_predictions_v2.parquet"
-    pw_v2 = p_dir / "per_well_metrics_v2.csv"
-    pl_v2 = p_dir / "per_lithology_metrics_v2.csv"
-    pg_v2 = p_dir / "per_group_metrics_v2.csv"
-    splits_v2 = p_dir / "cv_well_splits_v2.csv"
+    oof_v2 = _locate_v2("oof_predictions_v2.parquet")
+    pw_v2 = _locate_v2("per_well_metrics_v2.csv")
+    pl_v2 = _locate_v2("per_lithology_metrics_v2.csv")
+    pg_v2 = _locate_v2("per_group_metrics_v2.csv")
+    splits_v2 = _locate_v2("cv_well_splits_v2.csv")
+    models_v2 = _locate_v2("models_v2")
     well_summary = p_dir / "well_summary.csv"
 
     def _pick(v2_path: Path, v1_path: Path | None) -> tuple[Path | None, str]:
@@ -289,6 +298,8 @@ def resolve_project_artifacts(
         "overall_status": overall_status,
         "is_mixed": is_mixed,
         "status_message": status_message,
+        "v2_results_dir": v2_dir,
+        "models_dir": models_v2 if models_v2.exists() else None,
         "well_summary_path": well_summary if well_summary.exists() else None,
         "phase3_path": p3_path,
         "phase3_version": p3_ver,

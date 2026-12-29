@@ -26,6 +26,7 @@ from src.config import (
     DEFAULT_PHI_CUTOFF,
     DEFAULT_VSH_CUTOFF,
     EXPERIMENT_CONFIG,
+    GROUPS_XLSX,
     LAS_DIR,
     LITHOLOGY_INFO,
     MODELS_V2_DIR,
@@ -34,6 +35,7 @@ from src.config import (
     PER_LITHOLOGY_METRICS_V2_PATH,
     PER_WELL_METRICS_V2_PATH,
     PHASE3_V2_CACHE_PATH,
+    PHYSICAL_QC_BOUNDS,
     PROCESSED_DIR,
     ROLLING_GAP_THRESHOLD_M,
     SANDSTONE_CODE,
@@ -359,6 +361,8 @@ def build_single_well_full_features(
     gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
     vsh_cutoff: float = DEFAULT_VSH_CUTOFF,
     phi_cutoff: float = DEFAULT_PHI_CUTOFF,
+    rolling_short_window: int = int(EXPERIMENT_CONFIG["rolling_short_window"]),
+    rolling_long_window: int = int(EXPERIMENT_CONFIG["rolling_long_window"]),
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """Run QC, label-free petrophysics, and unsupervised features on ONE COMPLETE raw well.
 
@@ -463,18 +467,18 @@ def build_single_well_full_features(
         df[col] = s_col
         df[f"{col}_roll11_mean"] = (
             grp_seg[col]
-            .transform(lambda s: s.rolling(window=11, center=True, min_periods=1).mean())
+            .transform(lambda s: s.rolling(window=int(rolling_short_window), center=True, min_periods=1).mean())
             .astype(np.float32)
         )
         df[f"{col}_roll11_std"] = (
             grp_seg[col]
-            .transform(lambda s: s.rolling(window=11, center=True, min_periods=1).std())
+            .transform(lambda s: s.rolling(window=int(rolling_short_window), center=True, min_periods=1).std())
             .astype(np.float32)
         )
 
     df["GR_roll51_mean"] = (
         grp_seg["GR"]
-        .transform(lambda s: s.rolling(window=51, center=True, min_periods=1).mean())
+        .transform(lambda s: s.rolling(window=int(rolling_long_window), center=True, min_periods=1).mean())
         .astype(np.float32)
     )
     df["GR_TREND_51"] = (df["GR_roll11_mean"] - df["GR_roll51_mean"]).astype(np.float32)
@@ -526,10 +530,105 @@ def build_single_well_full_features(
     return out, well_stats
 
 
+def _feature_manifest_path(save_path: Path) -> Path:
+    return Path(save_path).with_suffix(".manifest.json")
+
+
+def compute_las_files_version(las_paths: list[Path]) -> str:
+    """Compute SHA-256 upstream version over sorted LAS file identities, sizes, and mtimes."""
+    from src.data_loader import well_id_from_path
+
+    h = hashlib.sha256()
+    records = []
+    for p in sorted(las_paths, key=lambda x: x.name.lower()):
+        st = p.stat()
+        records.append(f"{well_id_from_path(p)}|{p.name}|{st.st_size}|{st.st_mtime_ns}")
+    h.update("\n".join(records).encode("utf-8"))
+    return h.hexdigest()
+
+
+def compute_group_tops_version(
+    group_tops_df: pd.DataFrame | None = None,
+    groups_xlsx: Path = GROUPS_XLSX,
+) -> str:
+    """Compute SHA-256 version for NPD group-level lithostratigraphy tops."""
+    h = hashlib.sha256()
+    if group_tops_df is not None:
+        cols = [c for c in ("WELL", "MD", "GROUP_NAME") if c in group_tops_df.columns]
+        tmp = group_tops_df[cols].copy()
+        if "WELL" in tmp.columns:
+            tmp["WELL"] = tmp["WELL"].astype(str)
+        if "GROUP_NAME" in tmp.columns:
+            tmp["GROUP_NAME"] = tmp["GROUP_NAME"].astype(str)
+        if "MD" in tmp.columns:
+            tmp["MD"] = pd.to_numeric(tmp["MD"], errors="coerce").round(4)
+        tmp = tmp.sort_values(cols, kind="mergesort").reset_index(drop=True)
+        h.update(tmp.to_csv(index=False).encode("utf-8"))
+    else:
+        p = Path(groups_xlsx)
+        if p.exists():
+            st = p.stat()
+            h.update(f"{p.name}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8"))
+        else:
+            h.update(b"missing_groups_xlsx")
+    return h.hexdigest()
+
+
+def compute_penalty_matrix_fingerprint(penalty_matrix_df: pd.DataFrame | None) -> str:
+    """Compute canonical SHA-256 fingerprint of the FORCE penalty matrix."""
+    if penalty_matrix_df is None:
+        return "none"
+    h = hashlib.sha256()
+    rows = [str(x).strip() for x in penalty_matrix_df.index.tolist()]
+    cols = [str(x).strip() for x in penalty_matrix_df.columns.tolist()]
+    vals = np.round(penalty_matrix_df.to_numpy(dtype=np.float64), 8)
+    h.update(json.dumps({"rows": rows, "cols": cols}, ensure_ascii=False).encode("utf-8"))
+    h.update(vals.tobytes())
+    return h.hexdigest()
+
+
+def verify_force_dataset_before_training(
+    las_dir: Path,
+    feat_df: pd.DataFrame,
+    is_full_run: bool,
+) -> dict[str, object]:
+    """Verify raw LAS well count vs supervised well count and sample count before training."""
+    from src.data_loader import list_las_files, well_id_from_path
+
+    raw_wells = sorted(well_id_from_path(p) for p in list_las_files(las_dir))
+    sup_wells = sorted(feat_df["WELL_STR"].astype(str).unique().tolist()) if not feat_df.empty else []
+    missing_from_sup = sorted(set(raw_wells) - set(sup_wells))
+    extra_in_sup = sorted(set(sup_wells) - set(raw_wells))
+    if feat_df.empty:
+        raise ValueError("Supervised feature table is empty — aborting training.")
+    if extra_in_sup:
+        raise ValueError(f"Supervised feature table contains wells not found in {las_dir}: {extra_in_sup}")
+    summary = {
+        "n_raw_las_wells": len(raw_wells),
+        "n_supervised_wells": len(sup_wells),
+        "n_supervised_samples": int(len(feat_df)),
+        "raw_wells_without_labels": missing_from_sup,
+        "is_full_run": bool(is_full_run),
+    }
+    print(
+        f"[DATASET VERIFY] Raw LAS wells={summary['n_raw_las_wells']}, "
+        f"Supervised wells={summary['n_supervised_wells']}, "
+        f"Supervised samples={summary['n_supervised_samples']:,}, "
+        f"is_full_run={summary['is_full_run']}"
+    )
+    if missing_from_sup and is_full_run:
+        print(f"[DATASET VERIFY WARNING] Raw wells without labeled rows: {missing_from_sup}")
+    return summary
+
+
 def build_feature_table(
     all_df: pd.DataFrame,
     gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
     filter_labeled: bool = False,
+    rolling_short_window: int = int(EXPERIMENT_CONFIG["rolling_short_window"]),
+    rolling_long_window: int = int(EXPERIMENT_CONFIG["rolling_long_window"]),
+    vsh_cutoff: float = DEFAULT_VSH_CUTOFF,
+    phi_cutoff: float = DEFAULT_PHI_CUTOFF,
 ) -> tuple[pd.DataFrame, list[str], list[str], dict[str, object]]:
     """Build full-well petrophysics & unsupervised features per well before optional label filtering."""
     df = all_df.copy()
@@ -547,7 +646,12 @@ def build_feature_table(
     }
     for _, w_df in df.groupby("WELL_STR", sort=True):
         w_feat, w_stats = build_single_well_full_features(
-            w_df, gap_threshold_m=gap_threshold_m
+            w_df,
+            gap_threshold_m=gap_threshold_m,
+            vsh_cutoff=vsh_cutoff,
+            phi_cutoff=phi_cutoff,
+            rolling_short_window=rolling_short_window,
+            rolling_long_window=rolling_long_window,
         )
         for k in agg_stats:
             agg_stats[k] += int(w_stats[k])
@@ -570,6 +674,7 @@ def build_feature_table(
     assert out["SAMPLE_ID"].nunique() == len(out), "SAMPLE_ID must be globally unique!"
 
     meta: dict[str, object] = {
+        "feature_version": "v2.1.1",
         "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
         "feature_grid_policy": "full_raw_well_before_label_filter",
         "diagnostics": agg_stats,
@@ -582,31 +687,108 @@ def build_supervised_feature_table_from_las(
     group_tops_df: pd.DataFrame | None = None,
     well_ids: list[str] | None = None,
     gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
+    rolling_short_window: int = int(EXPERIMENT_CONFIG["rolling_short_window"]),
+    rolling_long_window: int = int(EXPERIMENT_CONFIG["rolling_long_window"]),
+    vsh_cutoff: float = DEFAULT_VSH_CUTOFF,
+    phi_cutoff: float = DEFAULT_PHI_CUTOFF,
     save_path: Path | None = SUPERVISED_FEATURES_V2_PATH,
     force: bool = False,
 ) -> tuple[pd.DataFrame, list[str], list[str], dict[str, object]]:
-    """Memory-controlled per-well LAS builder: full-well features first, label filter last."""
+    """Memory-controlled per-well LAS builder with strict manifest-verified caching."""
     from src.data_loader import list_las_files, well_id_from_path
 
+    is_full_dataset = well_ids is None
+    if (not is_full_dataset) and save_path is not None:
+        if Path(save_path).resolve() == SUPERVISED_FEATURES_V2_PATH.resolve():
+            raise ValueError(
+                "Subset run (well_ids != None) is NOT allowed to write to the official "
+                f"full supervised feature cache ({SUPERVISED_FEATURES_V2_PATH}). "
+                "Use a dedicated subset path or save_path=None."
+            )
+
     geo_features = _get_geo_feature_names()
-    if save_path is not None and save_path.exists() and not force and well_ids is None:
-        feat_df = pd.read_parquet(save_path)
-        meta = {
-            "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
-            "feature_grid_policy": "full_raw_well_before_label_filter",
-            "loaded_from_parquet": str(save_path),
-        }
-        return feat_df, RAW_FEATURES.copy(), geo_features, meta
+    all_las_paths = list_las_files(las_dir)
+    if well_ids is not None:
+        wanted = {w.strip().replace("_", "/").lower() for w in well_ids}
+        selected_las_paths = [p for p in all_las_paths if well_id_from_path(p).lower() in wanted]
+        found_norm = {well_id_from_path(p).lower() for p in selected_las_paths}
+        missing_req = sorted(wanted - found_norm)
+        if missing_req:
+            raise FileNotFoundError(f"Requested wells not found in {las_dir}: {missing_req}")
+    else:
+        selected_las_paths = all_las_paths
+    if not selected_las_paths:
+        raise FileNotFoundError(f"No matching .las files found under {las_dir}")
+
+    requested_wells = sorted(well_id_from_path(p) for p in selected_las_paths)
+    las_ver = compute_las_files_version(selected_las_paths)
+    tops_ver = compute_group_tops_version(group_tops_df=group_tops_df)
+    expected_manifest = {
+        "feature_version": "v2.1.1",
+        "is_full_dataset": bool(is_full_dataset),
+        "requested_wells": requested_wells,
+        "n_requested_wells": len(requested_wells),
+        "las_data_version": las_ver,
+        "group_tops_version": tops_ver,
+        "gap_threshold_m": float(gap_threshold_m),
+        "rolling_short_window": int(rolling_short_window),
+        "rolling_long_window": int(rolling_long_window),
+        "vsh_cutoff": float(vsh_cutoff),
+        "phi_cutoff": float(phi_cutoff),
+        "qc_bounds": {k: [float(v[0]), float(v[1])] for k, v in sorted(PHYSICAL_QC_BOUNDS.items())},
+        "raw_cols": RAW_FEATURES.copy(),
+        "geo_cols": geo_features,
+    }
+
+    manifest_path = _feature_manifest_path(Path(save_path)) if save_path is not None else None
+    if save_path is not None and Path(save_path).exists() and not force:
+        mismatch_reasons: list[str] = []
+        manifest: dict[str, object] | None = None
+        if manifest_path is None or not manifest_path.exists():
+            mismatch_reasons.append("missing companion .manifest.json")
+        else:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for key, exp_val in expected_manifest.items():
+                if manifest.get(key) != exp_val:
+                    mismatch_reasons.append(f"{key} mismatch")
+        if not mismatch_reasons and manifest is not None:
+            feat_df = pd.read_parquet(save_path)
+            required_present = {"SAMPLE_ID", "WELL_STR", "GROUP", "LITHOLOGY_CODE", *PETRO_CARRY_COLS, *geo_features}
+            missing_cols = sorted(required_present - set(feat_df.columns))
+            if missing_cols:
+                mismatch_reasons.append(f"missing columns {missing_cols}")
+            else:
+                actual_wells = sorted(feat_df["WELL_STR"].astype(str).unique().tolist())
+                if actual_wells != manifest.get("present_wells"):
+                    mismatch_reasons.append("actual wells differ from manifest present_wells")
+                if int(len(feat_df)) != int(manifest.get("n_samples", -1)):
+                    mismatch_reasons.append("row count differs from manifest n_samples")
+            if not mismatch_reasons:
+                print(
+                    f"[FEATURE CACHE HIT] Loaded {feat_df['WELL_STR'].nunique()} wells "
+                    f"(requested {len(requested_wells)}, full={is_full_dataset}), "
+                    f"{len(feat_df):,} supervised samples from {save_path}"
+                )
+                meta: dict[str, object] = {
+                    "feature_version": "v2.1.1",
+                    "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
+                    "feature_grid_policy": "full_raw_well_before_label_filter",
+                    "loaded_from_cache": True,
+                    "loaded_from_parquet": str(save_path),
+                    "las_data_version": las_ver,
+                    "group_tops_version": tops_ver,
+                    "feature_manifest": manifest,
+                    "n_wells_processed": int(len(selected_las_paths)),
+                    "is_full_dataset": bool(is_full_dataset),
+                }
+                return feat_df, RAW_FEATURES.copy(), geo_features, meta
+        print(
+            f"[FEATURE CACHE INVALIDATED] Rebuilding {save_path} "
+            f"(reasons: {', '.join(mismatch_reasons)})"
+        )
 
     if group_tops_df is None:
         group_tops_df = load_lithostratigraphy("group")
-
-    las_paths = list_las_files(las_dir)
-    if well_ids is not None:
-        wanted = {w.strip().replace("_", "/").lower() for w in well_ids}
-        las_paths = [p for p in las_paths if well_id_from_path(p).lower() in wanted]
-    if not las_paths:
-        raise FileNotFoundError(f"No matching .las files found under {las_dir}")
 
     chunks: list[pd.DataFrame] = []
     agg_stats = {
@@ -617,9 +799,16 @@ def build_supervised_feature_table_from_las(
         "n_true_depth_gaps": 0,
         "n_duplicate_depths": 0,
     }
-    for path in las_paths:
+    for path in selected_las_paths:
         raw_w = load_single_well(path, group_tops_df=group_tops_df)
-        w_feat, w_stats = build_single_well_full_features(raw_w, gap_threshold_m=gap_threshold_m)
+        w_feat, w_stats = build_single_well_full_features(
+            raw_w,
+            gap_threshold_m=gap_threshold_m,
+            vsh_cutoff=vsh_cutoff,
+            phi_cutoff=phi_cutoff,
+            rolling_short_window=rolling_short_window,
+            rolling_long_window=rolling_long_window,
+        )
         for k in agg_stats:
             agg_stats[k] += int(w_stats[k])
         sup = w_feat[w_feat["LITHOLOGY_CODE"].notna()].copy()
@@ -633,32 +822,109 @@ def build_supervised_feature_table_from_las(
     feat_df["SAMPLE_ID"] = feat_df["SAMPLE_ID"].astype(str)
     assert feat_df["SAMPLE_ID"].nunique() == len(feat_df), "SAMPLE_ID collision across LAS wells!"
 
-    if save_path is not None:
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        feat_df.to_parquet(save_path, index=False)
+    present_wells = sorted(feat_df["WELL_STR"].astype(str).unique().tolist())
+    full_manifest = {
+        **expected_manifest,
+        "present_wells": present_wells,
+        "n_present_wells": len(present_wells),
+        "n_samples": int(len(feat_df)),
+        "diagnostics": agg_stats,
+        "feature_data_fingerprint": compute_data_fingerprint(
+            feat_df,
+            preprocessing_config={
+                "feature_version": "v2.1.1",
+                "gap_threshold_m": float(gap_threshold_m),
+                "rolling_short_window": int(rolling_short_window),
+                "rolling_long_window": int(rolling_long_window),
+                "vsh_cutoff": float(vsh_cutoff),
+                "phi_cutoff": float(phi_cutoff),
+                "qc_bounds": expected_manifest["qc_bounds"],
+            },
+            upstream_version=f"{las_ver}:{tops_ver}",
+        ),
+    }
 
-    meta: dict[str, object] = {
+    if save_path is not None and manifest_path is not None:
+        save_p = Path(save_path)
+        save_p.parent.mkdir(parents=True, exist_ok=True)
+        feat_df.to_parquet(save_p, index=False)
+        manifest_path.write_text(json.dumps(full_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    meta = {
+        "feature_version": "v2.1.1",
         "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
         "feature_grid_policy": "full_raw_well_before_label_filter",
+        "loaded_from_cache": False,
+        "las_data_version": las_ver,
+        "group_tops_version": tops_ver,
+        "feature_manifest": full_manifest,
         "diagnostics": agg_stats,
-        "n_wells_processed": int(len(las_paths)),
+        "n_wells_processed": int(len(selected_las_paths)),
+        "is_full_dataset": bool(is_full_dataset),
     }
     return feat_df, RAW_FEATURES.copy(), geo_features, meta
 
 
-def compute_data_fingerprint(feat_df: pd.DataFrame) -> str:
-    """Compute a deterministic SHA-256 fingerprint of supervised rows and key curves."""
+def compute_data_fingerprint(
+    feat_df: pd.DataFrame,
+    feature_cols: list[str] | None = None,
+    preprocessing_config: dict[str, object] | None = None,
+    upstream_version: str | None = None,
+    penalty_matrix_df: pd.DataFrame | None = None,
+) -> str:
+    """Compute SHA-256 fingerprint over ALL model inputs, metadata, upstream, and penalty matrix."""
     h = hashlib.sha256()
     sids = feat_df["SAMPLE_ID"].astype(str).to_numpy()
     order = np.argsort(sids, kind="mergesort")
-    h.update(str(len(feat_df)).encode("utf-8"))
+    h.update(f"rows={len(feat_df)}".encode("utf-8"))
+
+    # Identifiers, depth, well, labels, and stratigraphic group
     for sid in sids[order]:
         h.update(sid.encode("utf-8"))
         h.update(b"|")
-    y = pd.to_numeric(feat_df["LITHOLOGY_CODE"], errors="coerce").fillna(-1).round().astype(np.int64).to_numpy()[order]
-    h.update(y.tobytes())
-    gr = pd.to_numeric(feat_df["GR"], errors="coerce").fillna(-9999.0).astype(np.float32).to_numpy()[order]
-    h.update(np.round(gr, 3).tobytes())
+    w_col = "WELL_STR" if "WELL_STR" in feat_df.columns else ("WELL" if "WELL" in feat_df.columns else None)
+    if w_col is not None:
+        for w in feat_df[w_col].astype(str).to_numpy()[order]:
+            h.update(w.encode("utf-8"))
+            h.update(b"|")
+    if "GROUP" in feat_df.columns:
+        for g in feat_df["GROUP"].astype(str).to_numpy()[order]:
+            h.update(g.encode("utf-8"))
+            h.update(b"|")
+    if "LITHOLOGY_CODE" in feat_df.columns:
+        y_s = pd.to_numeric(feat_df["LITHOLOGY_CODE"], errors="coerce")
+        y_na = y_s.isna().to_numpy()[order]
+        y_val = y_s.fillna(-1).round().astype(np.int64).to_numpy()[order]
+        h.update(y_val.tobytes())
+        h.update(y_na.astype(np.uint8).tobytes())
+
+    # ALL actual raw + derived feature columns + petrophysics carry columns (excluding placeholder GROUP_CODE)
+    if feature_cols is None:
+        candidate_cols = sorted(
+            (set(RAW_FEATURES) | set(_get_geo_feature_names()) | set(PETRO_CARRY_COLS)) - {"GROUP_CODE"}
+        )
+        hash_cols = [c for c in candidate_cols if c in feat_df.columns]
+    else:
+        hash_cols = [c for c in feature_cols if c in feat_df.columns and c != "GROUP_CODE"]
+
+    for col in hash_cols:
+        h.update(f"COL:{col}:".encode("utf-8"))
+        series = feat_df[col]
+        if pd.api.types.is_bool_dtype(series):
+            h.update(series.fillna(False).to_numpy(dtype=np.uint8)[order].tobytes())
+        else:
+            num = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64)[order]
+            na_mask = np.isnan(num)
+            clean = np.where(na_mask, -9999.0, num)
+            h.update(clean.tobytes())
+            h.update(na_mask.astype(np.uint8).tobytes())
+
+    if preprocessing_config is not None:
+        h.update(json.dumps(preprocessing_config, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+    if upstream_version is not None:
+        h.update(f"UPSTREAM:{upstream_version}".encode("utf-8"))
+    if penalty_matrix_df is not None:
+        h.update(f"PENALTY:{compute_penalty_matrix_fingerprint(penalty_matrix_df)}".encode("utf-8"))
     return h.hexdigest()
 
 
@@ -669,7 +935,9 @@ def compute_pipeline_signature(
     data_fingerprint: str,
     split_fingerprint: str,
     showcase_well: str,
-    pipeline_version: str = "v2.1",
+    pipeline_version: str = "v2.1.1",
+    upstream_version: str = "none",
+    penalty_matrix_fingerprint: str = "none",
 ) -> str:
     """Compute canonical SHA-256 signature preventing stale cache reuse."""
     payload = {
@@ -680,9 +948,68 @@ def compute_pipeline_signature(
         "data_fingerprint": data_fingerprint,
         "split_fingerprint": split_fingerprint,
         "showcase_well": showcase_well,
+        "upstream_version": upstream_version,
+        "penalty_matrix_fingerprint": penalty_matrix_fingerprint,
     }
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def verify_experiment_artifacts(
+    cache_path: Path | None,
+    oof_path: Path | None,
+    splits_manifest_path: Path | None,
+    per_well_path: Path | None,
+    per_lith_path: Path | None,
+    per_group_path: Path | None,
+    save_models: bool,
+    models_dir: Path | None,
+    n_splits: int,
+) -> dict[str, object]:
+    """Verify completeness of all 7 expected experiment artifact groups."""
+    missing_core: list[str] = []
+    recoverable_csvs: list[str] = []
+    missing_models: list[str] = []
+
+    if cache_path is not None and not Path(cache_path).exists():
+        missing_core.append(str(cache_path))
+    if oof_path is not None and not Path(oof_path).exists():
+        missing_core.append(str(oof_path))
+    if splits_manifest_path is not None and not Path(splits_manifest_path).exists():
+        missing_core.append(str(splits_manifest_path))
+
+    for csv_p in (per_well_path, per_lith_path, per_group_path):
+        if csv_p is not None and not Path(csv_p).exists():
+            recoverable_csvs.append(str(csv_p))
+
+    if save_models and models_dir is not None:
+        m_dir = Path(models_dir)
+        for k in range(int(n_splits)):
+            for tag in ("xgb_raw", "xgb_geo"):
+                mf = m_dir / f"{tag}_fold{k}.json"
+                meta_f = m_dir / f"{tag}_fold{k}_meta.json"
+                if not mf.exists():
+                    missing_models.append(mf.name)
+                if not meta_f.exists():
+                    missing_models.append(meta_f.name)
+
+    complete = (not missing_core) and (not recoverable_csvs) and (not missing_models)
+    parts = []
+    if missing_core:
+        parts.append(f"core missing: {missing_core}")
+    if recoverable_csvs:
+        parts.append(f"recoverable CSVs missing: {recoverable_csvs}")
+    if missing_models:
+        parts.append(f"model files missing: {missing_models}")
+    msg = "All expected experiment artifacts are present." if complete else "Incomplete experiment artifacts — " + "; ".join(parts)
+
+    return {
+        "complete": complete,
+        "missing_core": missing_core,
+        "recoverable_csvs": recoverable_csvs,
+        "missing_models": missing_models,
+        "message": msg,
+    }
 
 
 def _get_dependency_versions() -> dict[str, str]:
@@ -1184,8 +1511,9 @@ def run_full_phase3_pipeline(
     run_leakage_audit_flag: bool = True,
     supervised_features_path: Path | None = SUPERVISED_FEATURES_V2_PATH,
     force_rebuild_features: bool = False,
+    require_complete_artifacts: bool = True,
 ) -> dict:
-    """Execute controlled V2.1 full-well feature, blind CV, OOF & model persistence pipeline."""
+    """Execute controlled V2.1.1 full-well feature, blind CV, OOF & model persistence pipeline."""
     if penalty_matrix_df is None:
         raise ValueError("penalty_matrix_df must be provided.")
     validate_scoring_matrix_alignment(penalty_matrix_df)
@@ -1202,9 +1530,12 @@ def run_full_phase3_pipeline(
     xgb_params_base = dict(exp_cfg["xgb_controlled_params"])
     rf_params_base = dict(exp_cfg["rf_baseline_params"])
     lr_params_base = dict(exp_cfg["lr_baseline_params"])
+    short_win = int(exp_cfg.get("rolling_short_window", 11))
+    long_win = int(exp_cfg.get("rolling_long_window", 51))
+    gap_thr = float(exp_cfg["rolling_gap_threshold_m"])
     sample_weight = exp_cfg.get("sample_weight")
     if sample_weight is not None:
-        raise NotImplementedError("Non-None sample_weight requires explicit V2.1 config update.")
+        raise NotImplementedError("Non-None sample_weight requires explicit V2.1.1 config update.")
 
     # Step 1: Build full-well petrophysics + unsupervised features BEFORE label filtering
     if all_df is None:
@@ -1212,30 +1543,62 @@ def run_full_phase3_pipeline(
         feat_df, raw_cols, geo_cols, group_meta = build_supervised_feature_table_from_las(
             las_dir=target_las_dir,
             well_ids=well_ids,
-            gap_threshold_m=float(exp_cfg["rolling_gap_threshold_m"]),
+            gap_threshold_m=gap_thr,
+            rolling_short_window=short_win,
+            rolling_long_window=long_win,
             save_path=supervised_features_path,
             force=force_rebuild_features,
         )
+        dataset_verify = verify_force_dataset_before_training(
+            las_dir=target_las_dir,
+            feat_df=feat_df,
+            is_full_run=(well_ids is None),
+        )
+        upstream_ver = f"{group_meta.get('las_data_version', 'none')}:{group_meta.get('group_tops_version', 'none')}"
     else:
         feat_df, raw_cols, geo_cols, group_meta = build_feature_table(
             all_df,
-            gap_threshold_m=float(exp_cfg["rolling_gap_threshold_m"]),
+            gap_threshold_m=gap_thr,
             filter_labeled=True,
+            rolling_short_window=short_win,
+            rolling_long_window=long_win,
         )
+        dataset_verify = {
+            "n_raw_las_wells": None,
+            "n_supervised_wells": int(feat_df["WELL_STR"].nunique()) if not feat_df.empty else 0,
+            "n_supervised_samples": int(len(feat_df)),
+            "is_full_run": False,
+        }
+        upstream_ver = "in_memory_dataframe"
 
     feat_df["LITHOLOGY_CODE"] = pd.to_numeric(feat_df["LITHOLOGY_CODE"], errors="raise").round().astype(np.int32)
     feat_df["SAMPLE_ID"] = feat_df["SAMPLE_ID"].astype(str)
     feat_df["WELL_STR"] = feat_df["WELL_STR"].astype(str)
     feat_df["GROUP"] = feat_df["GROUP"].astype(str)
 
-    # Resolve/persist well split manifest and compute pipeline signature for cache safety
+    # Resolve/persist well split manifest and compute complete pipeline signature
     folds, well_splits_df = get_or_create_well_splits(
         feat_df=feat_df,
         n_splits=n_splits,
         manifest_path=splits_manifest_path,
         force=force_new_splits,
     )
-    data_fp = compute_data_fingerprint(feat_df)
+    preproc_cfg = {
+        "feature_version": str(group_meta.get("feature_version", "v2.1.1")),
+        "gap_threshold_m": gap_thr,
+        "rolling_short_window": short_win,
+        "rolling_long_window": long_win,
+        "vsh_cutoff": DEFAULT_VSH_CUTOFF,
+        "phi_cutoff": DEFAULT_PHI_CUTOFF,
+        "qc_bounds": {k: [float(v[0]), float(v[1])] for k, v in sorted(PHYSICAL_QC_BOUNDS.items())},
+    }
+    penalty_fp = compute_penalty_matrix_fingerprint(penalty_matrix_df)
+    data_fp = compute_data_fingerprint(
+        feat_df,
+        preprocessing_config=preproc_cfg,
+        upstream_version=upstream_ver,
+        penalty_matrix_df=penalty_matrix_df,
+    )
     split_fp = hashlib.sha256(
         well_splits_df[["well_id", "fold"]].to_csv(index=False).encode("utf-8")
     ).hexdigest()
@@ -1246,20 +1609,73 @@ def run_full_phase3_pipeline(
         data_fingerprint=data_fp,
         split_fingerprint=split_fp,
         showcase_well=showcase_well,
-        pipeline_version=str(exp_cfg.get("version", "v2.1")),
+        pipeline_version=str(exp_cfg.get("version", "v2.1.1")),
+        upstream_version=upstream_ver,
+        penalty_matrix_fingerprint=penalty_fp,
     )
 
-    if use_cache and cache_path.exists():
+    if use_cache and Path(cache_path).exists():
         with open(cache_path, "rb") as f:
             cached = pickle.load(f)
         cache_sig = cached.get("pipeline_signature")
-        oof_ok = (oof_path is None) or Path(oof_path).exists()
-        if cache_sig == expected_sig and oof_ok:
-            return cached
-        print(
-            f"[CACHE INVALIDATED] Expected signature {expected_sig[:12]}... "
-            f"!= cached {str(cache_sig)[:12]}... (or missing OOF file). Recomputing."
-        )
+        if cache_sig == expected_sig:
+            comp = verify_experiment_artifacts(
+                cache_path=cache_path,
+                oof_path=oof_path,
+                splits_manifest_path=splits_manifest_path,
+                per_well_path=per_well_path,
+                per_lith_path=per_lith_path,
+                per_group_path=per_group_path,
+                save_models=save_models,
+                models_dir=models_dir,
+                n_splits=n_splits,
+            )
+            if comp["missing_core"]:
+                print(f"[CACHE INCOMPLETE - CORE MISSING] {comp['message']}. Recomputing.")
+            elif comp["missing_models"]:
+                print(f"[CACHE INCOMPLETE - MODELS MISSING] {comp['message']}")
+                if not require_complete_artifacts:
+                    cached["artifact_completeness"] = comp
+                    return cached
+                print("[CACHE INCOMPLETE] require_complete_artifacts=True -> recomputing.")
+            else:
+                if comp["recoverable_csvs"] and oof_path is not None and Path(oof_path).exists():
+                    oof_rec = pd.read_parquet(oof_path)
+                    validate_oof_predictions(oof_rec, feat_df["SAMPLE_ID"], penalty_matrix_np, cached["benchmark_df"])
+                    if per_well_path is not None and not Path(per_well_path).exists():
+                        pw_df = compute_per_well_metrics(oof_rec, penalty_matrix_np)
+                        Path(per_well_path).parent.mkdir(parents=True, exist_ok=True)
+                        pw_df.to_csv(per_well_path, index=False, encoding="utf-8-sig")
+                        cached["per_well_metrics_df"] = pw_df
+                    if per_lith_path is not None and not Path(per_lith_path).exists():
+                        pl_df = compute_per_lithology_metrics(oof_rec, penalty_matrix_np)
+                        Path(per_lith_path).parent.mkdir(parents=True, exist_ok=True)
+                        pl_df.to_csv(per_lith_path, index=False, encoding="utf-8-sig")
+                        cached["per_lithology_metrics_df"] = pl_df
+                    if per_group_path is not None and not Path(per_group_path).exists():
+                        pg_df = compute_per_group_metrics(oof_rec, penalty_matrix_np)
+                        Path(per_group_path).parent.mkdir(parents=True, exist_ok=True)
+                        pg_df.to_csv(per_group_path, index=False, encoding="utf-8-sig")
+                        cached["per_group_metrics_df"] = pg_df
+                    print(f"[RECOVERED CSV FROM OOF] Regenerated {comp['recoverable_csvs']} without retraining.")
+                    comp = verify_experiment_artifacts(
+                        cache_path=cache_path,
+                        oof_path=oof_path,
+                        splits_manifest_path=splits_manifest_path,
+                        per_well_path=per_well_path,
+                        per_lith_path=per_lith_path,
+                        per_group_path=per_group_path,
+                        save_models=save_models,
+                        models_dir=models_dir,
+                        n_splits=n_splits,
+                    )
+                cached["artifact_completeness"] = comp
+                return cached
+        else:
+            print(
+                f"[CACHE INVALIDATED] Expected signature {expected_sig[:12]}... "
+                f"!= cached {str(cache_sig)[:12]}... Recomputing."
+            )
 
     print(
         f"[1/5] Ready supervised feature table (full-well grid first): {len(feat_df):,} rows, "
@@ -1539,10 +1955,13 @@ def run_full_phase3_pipeline(
     w_sub = w_sub.sort_values("DEPTH_MD", kind="mergesort").reset_index(drop=True)
 
     results = {
-        "version": str(exp_cfg.get("version", "v2.1")),
+        "version": str(exp_cfg.get("version", "v2.1.1")),
         "pipeline_signature": expected_sig,
         "data_fingerprint": data_fp,
         "split_fingerprint": split_fp,
+        "upstream_version": upstream_ver,
+        "penalty_matrix_fingerprint": penalty_fp,
+        "dataset_verification": dataset_verify,
         "experiment_config": exp_cfg,
         "well_splits_df": well_splits_df,
         "benchmark_df": benchmark_df,
@@ -1564,11 +1983,14 @@ def run_full_phase3_pipeline(
         "group_meta": group_meta,
         "saved_model_manifests": saved_model_manifests,
         "artifact_paths": {
+            "cache_path": str(cache_path),
             "oof_path": str(oof_path) if oof_path is not None else None,
+            "splits_manifest_path": str(splits_manifest_path) if splits_manifest_path is not None else None,
             "per_well_path": str(per_well_path) if per_well_path is not None else None,
             "per_lith_path": str(per_lith_path) if per_lith_path is not None else None,
             "per_group_path": str(per_group_path) if per_group_path is not None else None,
             "models_dir": str(models_dir) if (save_models and models_dir is not None) else None,
+            "supervised_features_path": str(supervised_features_path) if (all_df is None and supervised_features_path is not None) else None,
         },
         "total_samples": int(len(y_all)),
         "total_wells": int(feat_df["WELL_STR"].nunique()),
@@ -1578,5 +2000,20 @@ def run_full_phase3_pipeline(
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     with open(cache_path, "wb") as f:
         pickle.dump(results, f)
-    print(f"[DONE] Phase 3 V2.1 pipeline finished in {results['runtime_sec']}s and cached to {cache_path}")
+
+    comp = verify_experiment_artifacts(
+        cache_path=cache_path,
+        oof_path=oof_path,
+        splits_manifest_path=splits_manifest_path,
+        per_well_path=per_well_path,
+        per_lith_path=per_lith_path,
+        per_group_path=per_group_path,
+        save_models=save_models,
+        models_dir=models_dir,
+        n_splits=n_splits,
+    )
+    results["artifact_completeness"] = comp
+    with open(cache_path, "wb") as f:
+        pickle.dump(results, f)
+    print(f"[DONE] Phase 3 V2.1.1 pipeline finished in {results['runtime_sec']}s | complete={comp['complete']} | cache={cache_path}")
     return results

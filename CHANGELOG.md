@@ -4,6 +4,25 @@
 
 ---
 
+## [v2.1.1-cache-patch] - 2026-12-29（训练前最后一次缓存与完整性补丁）
+
+> **边界说明**：未进行大规模重构、未增加新机器学习算法、未启动 118 口井全量训练。仅修复真实复现的缓存误用、数据指纹覆盖不足与产物完整性检测问题，并将正式 V2 输出隔离至独立目录 `data/processed/v2_1_1/`。详见 [docs/v2_1_1_patch_report.md](docs/v2_1_1_patch_report.md)。
+
+### 修复（Fixed）
+- **监督特征表缓存隔离与清单校验**（`src/modeling.py`）：
+  - 禁止子集调用（`well_ids != None`）写入官方全量特征缓存路径 `SUPERVISED_FEATURES_V2_PATH`；
+  - 保存伴随 `.manifest.json`，读取前严格校验 `feature_version`、`is_full_dataset`、具体井名集合（不仅校验井数）、原始 LAS 版本、地层分层版本、缺测阈值、滑窗长度、物性截止值、`qc_bounds` 及特征列；任一不一致即重建；
+  - 命中缓存时明确打印实际井数与监督样本数量，训练前新增 `verify_force_dataset_before_training()` 核验原始 LAS 井数 vs 监督训练井数/样本数。
+- **全量数据版本指纹覆盖**（`src/modeling.py`）：`compute_data_fingerprint()` 扩展至全部实际模型输入曲线/衍生特征、物性列、`SAMPLE_ID`、`WELL`、`DEPTH_MD`、`LITHOLOGY_CODE`、`GROUP`、预处理配置、上游 LAS/地层分层版本及 FORCE 评价惩罚矩阵（同时写入 `compute_pipeline_signature()`）。
+- **实验产物完整性校验与 CSV 恢复**（`src/modeling.py`）：新增 `verify_experiment_artifacts()` 检查主汇总缓存、OOF Parquet、五折井清单、三张分组评价 CSV 与每折 XGBoost Raw/Geo 模型及元数据；仅评价 CSV 缺失时自动从现有 OOF 恢复免重训；模型文件缺失时明确警告且不得报告为完整交付。
+- **独立输出目录与正式入口对齐**（`src/config.py`, `notebooks/02`, `notebooks/03`）：正式 V2.1.1 输出全部隔离至 `data/processed/v2_1_1/`（保留 V1 历史文件不动）；`notebooks/03` 默认设为 `all_df=None`、`use_cache=False`、`force_rebuild_features=True`、`save_models=True`、全量 OOF 启用；`resolve_project_artifacts()` 优先检索 `v2_1_1/` 并兼容扁平目录。
+
+### 新增（Added）
+- `tests/test_v2_1_1_cache_regression.py`：新增 6 项回归测试（保留原有 15 项测试），共 21 项。
+- `docs/v2_1_1_patch_report.md`：V2.1.1 补丁报告及正式全量训练前检查清单。
+
+---
+
 ## [v2.1-pretrain-patch] - 2026-12-29（正式训练前补丁整改）
 
 > **边界说明**：本轮未启动 118 口井全量训练，也未开展大规模消融实验；重点消除完整井 vs 标注子集基线不一致、补齐全量 OOF 与模型包持久化、增加缓存签名校验并收紧 SHAP/PEF 表述。完整报告见 [docs/v2_1_patch_report.md](docs/v2_1_patch_report.md)。
