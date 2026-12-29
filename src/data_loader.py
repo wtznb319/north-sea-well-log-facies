@@ -158,6 +158,48 @@ def _map_lithology_labels(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def attach_sample_id(df: pd.DataFrame, well_id: str | None = None) -> pd.DataFrame:
+    """Attach a deterministic, globally unique ``SAMPLE_ID`` traceable to raw LAS rows.
+
+    Format: ``"<WELL>::<LAS_ROW_IDX:06d>"``. If a valid unique ``SAMPLE_ID`` already
+    exists, it is preserved untouched.
+    """
+    out = df.copy()
+    if (
+        "SAMPLE_ID" in out.columns
+        and out["SAMPLE_ID"].notna().all()
+        and out["SAMPLE_ID"].nunique() == len(out)
+    ):
+        if "LAS_ROW_IDX" not in out.columns:
+            out["LAS_ROW_IDX"] = np.arange(len(out), dtype=np.int64)
+        return out
+
+    if well_id is not None:
+        well_series = pd.Series([str(well_id)] * len(out), index=out.index)
+    elif "WELL_STR" in out.columns:
+        well_series = out["WELL_STR"].astype(str)
+    elif "WELL" in out.columns:
+        well_series = out["WELL"].astype(str)
+    else:
+        well_series = pd.Series(["UNKNOWN"] * len(out), index=out.index)
+
+    if "LAS_ROW_IDX" in out.columns and out["LAS_ROW_IDX"].notna().all():
+        row_idx = pd.to_numeric(out["LAS_ROW_IDX"], errors="raise").astype(np.int64).to_numpy()
+    else:
+        # Deterministic per-well 0-based row counter preserving current order
+        row_idx = well_series.groupby(well_series, sort=False).cumcount().to_numpy(dtype=np.int64)
+        out["LAS_ROW_IDX"] = row_idx
+
+    sids = [f"{w}::{int(i):06d}" for w, i in zip(well_series.to_numpy(), row_idx)]
+    if len(set(sids)) != len(sids):
+        # Fallback if duplicate LAS_ROW_IDX existed within the same well
+        row_idx = well_series.groupby(well_series, sort=False).cumcount().to_numpy(dtype=np.int64)
+        out["LAS_ROW_IDX"] = row_idx
+        sids = [f"{w}::{int(i):06d}" for w, i in zip(well_series.to_numpy(), row_idx)]
+    out["SAMPLE_ID"] = sids
+    return out
+
+
 def load_single_well(
     well_id_or_path: str | Path,
     group_tops_df: pd.DataFrame | None = None,
@@ -172,10 +214,13 @@ def load_single_well(
     well_id = well_id_from_path(path)
     las = lasio.read(path)
     df = las.df().reset_index()
+    # Record original LAS row index BEFORE any sorting so SAMPLE_ID traces back exactly
+    raw_row_idx = np.arange(len(df), dtype=np.int64)
 
     # Keep known extended columns when present, plus normalize DEPTH_MD
     keep_cols = [c for c in EXTENDED_CURVES if c in df.columns]
     df = df[keep_cols].copy()
+    df["LAS_ROW_IDX"] = raw_row_idx
 
     if "DEPTH_MD" in df.columns and "DEPT" in df.columns:
         df["DEPTH_MD"] = pd.to_numeric(df["DEPTH_MD"], errors="coerce").fillna(
@@ -186,8 +231,9 @@ def load_single_well(
     elif "DEPTH_MD" in df.columns:
         df["DEPTH_MD"] = pd.to_numeric(df["DEPTH_MD"], errors="coerce")
 
-    df = df.sort_values("DEPTH_MD").reset_index(drop=True)
+    df = df.sort_values("DEPTH_MD", kind="mergesort").reset_index(drop=True)
     df["WELL"] = well_id
+    df = attach_sample_id(df, well_id=well_id)
 
     if "FORCE_2020_LITHOFACIES_CONFIDENCE" in df.columns:
         df["CONFIDENCE"] = pd.to_numeric(df["FORCE_2020_LITHOFACIES_CONFIDENCE"], errors="coerce")
@@ -256,6 +302,7 @@ def build_or_load_dataset_cache(force: bool = False) -> tuple[pd.DataFrame, pd.D
         well_id = well_id_from_path(path)
         las = lasio.read(path)
         raw_df = las.df().reset_index()
+        raw_df["LAS_ROW_IDX"] = np.arange(len(raw_df), dtype=np.int64)
         mnemonics = [c.mnemonic for c in las.curves]
         for c in COVERAGE_CURVES:
             if c in mnemonics:
@@ -273,6 +320,7 @@ def build_or_load_dataset_cache(force: bool = False) -> tuple[pd.DataFrame, pd.D
 
         raw_df["DEPTH_MD"] = depth_md
         raw_df["WELL"] = well_id
+        raw_df = attach_sample_id(raw_df, well_id=well_id)
         if "FORCE_2020_LITHOFACIES_CONFIDENCE" in raw_df.columns:
             raw_df["CONFIDENCE"] = pd.to_numeric(
                 raw_df["FORCE_2020_LITHOFACIES_CONFIDENCE"], errors="coerce"
@@ -320,8 +368,10 @@ def build_or_load_dataset_cache(force: bool = False) -> tuple[pd.DataFrame, pd.D
                 row[f"{c}_oob"] = 0
         summary_rows.append(row)
 
-        # Pack compact float32 chunk for all_wells_labeled.pkl
+        # Pack compact float32 chunk for all_wells_labeled.pkl (preserving traceable SAMPLE_ID)
         chunk = pd.DataFrame(index=labeled.index)
+        chunk["SAMPLE_ID"] = labeled["SAMPLE_ID"].astype(str)
+        chunk["LAS_ROW_IDX"] = labeled["LAS_ROW_IDX"].astype("int64")
         chunk["WELL"] = well_id
         for c in compact_curve_cols:
             if c in labeled.columns:

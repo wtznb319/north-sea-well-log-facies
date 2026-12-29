@@ -1480,8 +1480,8 @@ def plot_shap_feature_importance(
     fig, axes = plt.subplots(1, 2, figsize=(16.8, 7.0), gridspec_kw={"width_ratios": [1.15, 1.0], "wspace": 0.36})
     fig.subplots_adjust(left=0.145, right=0.97, top=0.83, bottom=0.14)
     fig.suptitle(
-        "盲井 XGBoost 模型 TreeSHAP 岩石物理可解释性分析",
-        fontsize=15,
+        "盲井 XGBoost 单验证折分层抽样 TreeSHAP 特征贡献分析（非全区自然分布全局）",
+        fontsize=14.2,
         fontweight="bold",
         y=0.95,
     )
@@ -1505,7 +1505,7 @@ def plot_shap_feature_importance(
     ax.set_yticks(y)
     ax.set_yticklabels(top15["label"].tolist(), fontsize=8.4)
     ax.set_xlabel("平均 |SHAP| 贡献度（按岩相类累加）", fontsize=9.8)
-    ax.set_title("(a) 全局关键特征重要度 Top 15（按岩相类分解）", fontsize=11.4, fontweight="bold", pad=10)
+    ax.set_title("(a) 验证折分层抽样特征重要度 Top 15（非全区自然分布全局）", fontsize=10.8, fontweight="bold", pad=10)
     ax.legend(loc="lower right", fontsize=7.6)
 
     # ---- Panel (b): Sandstone vs Limestone Driver Comparison ----

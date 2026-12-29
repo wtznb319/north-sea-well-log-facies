@@ -134,19 +134,30 @@ ROLLING_GAP_THRESHOLD_M: float = 0.50
 THICKNESS_GAP_THRESHOLD_M: float = 0.50
 UNKNOWN_GROUP_CODE: float = -1.0
 
-# Versioned cache and CV split manifest paths (preserve V1 caches untouched)
+# Versioned cache, OOF, metrics, model bundle, and CV split manifest paths
+# (preserve V1 caches untouched)
 CV_WELL_SPLITS_PATH: Path = PROCESSED_DIR / "cv_well_splits_v2.csv"
 PHASE3_V1_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results.pkl"
 PHASE3_V2_CACHE_PATH: Path = PROCESSED_DIR / "phase3_results_v2.pkl"
+SUPERVISED_FEATURES_V2_PATH: Path = PROCESSED_DIR / "supervised_features_v2.parquet"
+OOF_PREDICTIONS_V2_PATH: Path = PROCESSED_DIR / "oof_predictions_v2.parquet"
+PER_WELL_METRICS_V2_PATH: Path = PROCESSED_DIR / "per_well_metrics_v2.csv"
+PER_LITHOLOGY_METRICS_V2_PATH: Path = PROCESSED_DIR / "per_lithology_metrics_v2.csv"
+PER_GROUP_METRICS_V2_PATH: Path = PROCESSED_DIR / "per_group_metrics_v2.csv"
+MODELS_V2_DIR: Path = PROCESSED_DIR / "models_v2"
+BLOCK_15_9_V1_SUMMARY_PATH: Path = PROCESSED_DIR / "block_15_9_reservoir_summary.csv"
+BLOCK_15_9_V2_SUMMARY_PATH: Path = PROCESSED_DIR / "block_15_9_reservoir_summary_v2.csv"
 
-# Centralized controlled ML experiment configuration (V2.0)
+# Centralized controlled ML experiment configuration (V2.1)
 # Both XGBoost (Raw Point Logs) and XGBoost (+Geo Context) MUST share xgb_controlled_params.
 EXPERIMENT_CONFIG: dict[str, object] = {
-    "version": "v2.0",
+    "version": "v2.1",
     "n_splits": 5,
     "random_state": 42,
     "sample_weight": None,
     "missing_value_policy": "native_nan_for_xgb_fold_median_for_lr_rf",
+    "feature_grid_policy": "full_raw_well_before_label_filter",
+    "petrophysics_baseline_policy": "full_raw_well_label_free_high_vsh",
     "rolling_gap_threshold_m": ROLLING_GAP_THRESHOLD_M,
     "xgb_controlled_params": {
         "n_estimators": 200,
@@ -180,6 +191,120 @@ EXPERIMENT_CONFIG: dict[str, object] = {
         "不得与随钻实时预测（LWD/MWD real-time prediction）混为一谈。"
     ),
 }
+
+
+def resolve_project_artifacts(
+    processed_dir: Path = PROCESSED_DIR,
+    preferred_version: str = "auto",
+) -> dict[str, object]:
+    """Resolve V1/V2 processed artifacts consistently without silent version mixing.
+
+    Parameters
+    ----------
+    processed_dir : Path
+        Directory containing processed caches/tables (default ``PROCESSED_DIR``).
+    preferred_version : {"auto", "v2", "v1"}
+        - ``"auto"``: prefer V2 artifacts when available, fall back per artifact to V1,
+          and explicitly flag partial/mixed state.
+        - ``"v2"``: select V2 artifacts only (missing ones are ``None``).
+        - ``"v1"``: select preserved V1 historical artifacts only.
+    """
+    if preferred_version not in {"auto", "v2", "v1"}:
+        raise ValueError(f"Unsupported preferred_version='{preferred_version}'. Use 'auto', 'v2', or 'v1'.")
+
+    p_dir = Path(processed_dir)
+    p3_v2 = p_dir / "phase3_results_v2.pkl"
+    p3_v1 = p_dir / "phase3_results.pkl"
+    b15_v2 = p_dir / "block_15_9_reservoir_summary_v2.csv"
+    b15_v1 = p_dir / "block_15_9_reservoir_summary.csv"
+    oof_v2 = p_dir / "oof_predictions_v2.parquet"
+    pw_v2 = p_dir / "per_well_metrics_v2.csv"
+    pl_v2 = p_dir / "per_lithology_metrics_v2.csv"
+    pg_v2 = p_dir / "per_group_metrics_v2.csv"
+    splits_v2 = p_dir / "cv_well_splits_v2.csv"
+    well_summary = p_dir / "well_summary.csv"
+
+    def _pick(v2_path: Path, v1_path: Path | None) -> tuple[Path | None, str]:
+        if preferred_version == "v1":
+            if v1_path is not None and v1_path.exists():
+                return v1_path, "v1.0"
+            return None, "none"
+        if preferred_version == "v2":
+            if v2_path.exists():
+                return v2_path, "v2"
+            return None, "none"
+        # auto
+        if v2_path.exists():
+            return v2_path, "v2"
+        if v1_path is not None and v1_path.exists():
+            return v1_path, "v1.0"
+        return None, "none"
+
+    p3_path, p3_ver = _pick(p3_v2, p3_v1)
+    b15_path, b15_ver = _pick(b15_v2, b15_v1)
+    oof_path, oof_ver = _pick(oof_v2, None)
+    pw_path, pw_ver = _pick(pw_v2, None)
+    pl_path, pl_ver = _pick(pl_v2, None)
+    pg_path, pg_ver = _pick(pg_v2, None)
+    splits_path, splits_ver = _pick(splits_v2, None)
+
+    v2_core_present = {
+        "phase3": p3_v2.exists(),
+        "oof": oof_v2.exists(),
+        "block15": b15_v2.exists(),
+    }
+    selected_core_versions = {p3_ver, b15_ver}
+    is_mixed = ("v2" in selected_core_versions and "v1.0" in selected_core_versions)
+
+    if preferred_version == "v1":
+        if p3_path is None and b15_path is None:
+            overall_status = "none"
+            status_message = "未检测到 V1.0 历史成果缓存。"
+        else:
+            overall_status = "v1_only"
+            status_message = "当前显式读取 V1.0 历史基线缓存（非 V2 受控重跑结果）。"
+    elif all(v2_core_present.values()):
+        overall_status = "v2_complete"
+        status_message = "V2 核心成果齐全（phase3_results_v2.pkl、oof_predictions_v2.parquet、block_15_9_reservoir_summary_v2.csv）。"
+    elif any(v2_core_present.values()) or pw_v2.exists() or pl_v2.exists() or pg_v2.exists():
+        overall_status = "v2_partial"
+        missing = [k for k, ok in v2_core_present.items() if not ok]
+        status_message = (
+            f"V2 结果不完整（缺少核心文件：{', '.join(missing)}）；"
+            "已逐项标注版本，禁止未经说明混用 V1 与 V2 结果。"
+        )
+    elif p3_v1.exists() or b15_v1.exists():
+        overall_status = "v1_only" if preferred_version == "auto" else "none"
+        status_message = (
+            "尚未生成 V2 正式运行产物；当前仅存在 V1.0 历史基线缓存（待 V2 受控重跑验证）。"
+            if preferred_version == "auto"
+            else "未检测到任何 V2 正式运行产物（显式 V2 模式下不回退至 V1）。"
+        )
+    else:
+        overall_status = "none"
+        status_message = "未检测到 V1 或 V2 缓存文件。"
+
+    return {
+        "preferred_version": preferred_version,
+        "overall_status": overall_status,
+        "is_mixed": is_mixed,
+        "status_message": status_message,
+        "well_summary_path": well_summary if well_summary.exists() else None,
+        "phase3_path": p3_path,
+        "phase3_version": p3_ver,
+        "block15_path": b15_path,
+        "block15_version": b15_ver,
+        "oof_path": oof_path,
+        "oof_version": oof_ver,
+        "per_well_path": pw_path,
+        "per_well_version": pw_ver,
+        "per_lith_path": pl_path,
+        "per_lith_version": pl_ver,
+        "per_group_path": pg_path,
+        "per_group_version": pg_ver,
+        "splits_path": splits_path,
+        "splits_version": splits_ver,
+    }
 
 # Sensible physical quality-control bounds for conventional open-hole logs
 PHYSICAL_QC_BOUNDS: dict[str, tuple[float, float]] = {

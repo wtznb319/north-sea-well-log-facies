@@ -19,8 +19,10 @@ from src.config import (
 def clean_log_outliers(df: pd.DataFrame) -> pd.DataFrame:
     """Replace physically impossible open-hole log spikes with NaN based on QC bounds.
 
-    Notably removes barite-weighted mud spikes on ``PEF`` (> 15 b/e) as well as negative
-    gamma-ray values and extreme density/neutron/sonic artifacts.
+    Notably flags high ``PEF`` spikes (> 15 b/e), which may be affected by borehole
+    environment or drilling mud (e.g., possible barite-weighted mud systems; exact
+    cause requires verification against mud-log/end-of-well records), as well as
+    negative gamma-ray values and extreme density/neutron/sonic artifacts.
     """
     out = df.copy()
     for col, (low, high) in PHYSICAL_QC_BOUNDS.items():

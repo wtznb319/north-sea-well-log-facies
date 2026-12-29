@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import pickle
+import platform
 import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import sklearn
 import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
@@ -22,15 +26,23 @@ from src.config import (
     DEFAULT_PHI_CUTOFF,
     DEFAULT_VSH_CUTOFF,
     EXPERIMENT_CONFIG,
+    LAS_DIR,
     LITHOLOGY_INFO,
+    MODELS_V2_DIR,
+    OOF_PREDICTIONS_V2_PATH,
+    PER_GROUP_METRICS_V2_PATH,
+    PER_LITHOLOGY_METRICS_V2_PATH,
+    PER_WELL_METRICS_V2_PATH,
     PHASE3_V2_CACHE_PATH,
     PROCESSED_DIR,
     ROLLING_GAP_THRESHOLD_M,
     SANDSTONE_CODE,
     SHOWCASE_WELL,
+    SUPERVISED_FEATURES_V2_PATH,
     UNKNOWN_GROUP_CODE,
 )
-from src.petrophysics import clean_log_outliers, evaluate_well_petrophysics
+from src.data_loader import attach_sample_id, load_lithostratigraphy, load_single_well
+from src.petrophysics import evaluate_well_petrophysics
 
 # Exact alignment with rows/columns of lithology scoring matrix cost function.xlsx
 SCORING_CODE_ORDER: list[int] = [
@@ -74,6 +86,40 @@ FORBIDDEN_FEATURE_COLS: set[str] = {
     "FORCE_2020_LITHOFACIES_LITHOLOGY",
     "FORCE_2020_LITHOFACIES_CONFIDENCE",
 }
+
+PETRO_CARRY_COLS: list[str] = [
+    "VSH",
+    "PHI_D",
+    "PHI_S",
+    "PHI_ND",
+    "PHI_E",
+    "CANDIDATE_RES_CUTOFF",
+    "NET_RES_CLASTIC_CUTOFF",
+    "IS_WASHOUT",
+]
+
+QC_FLAG_COLS: list[str] = [
+    "HAS_VALID_LABEL",
+    "IS_DUPLICATE_DEPTH",
+    "HAS_PARTIAL_CURVE_MISSING",
+]
+
+CORE_LOG_CHECK_COLS: tuple[str, ...] = ("GR", "RDEP", "RMED", "RHOB", "NPHI", "DTC", "PEF", "CALI")
+
+OOF_REQUIRED_COLS: list[str] = [
+    "SAMPLE_ID",
+    "WELL",
+    "DEPTH_MD",
+    "GROUP",
+    "FOLD",
+    "TRUE_CODE",
+    "PRED_LR",
+    "PRED_RF",
+    "PRED_XGB_RAW",
+    "PRED_XGB_GEO",
+    "PENALTY_RAW",
+    "PENALTY_GEO",
+]
 
 RAW_FEATURES: list[str] = [
     "GR",
@@ -291,84 +337,11 @@ def evaluate_predictions(
     }
 
 
-def build_feature_table(
-    all_df: pd.DataFrame,
-    gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
-) -> tuple[pd.DataFrame, list[str], list[str], dict[str, str]]:
-    """Clean physical outliers and engineer offline full-well petrophysical/context features.
-
-    V2.0 leakage and gap-safety fixes
-    ---------------------------------
-    1. **Gap-safe rolling windows**: wells are segmented wherever ``diff(DEPTH_MD) > gap_threshold_m``
-       (or depth is NaN); rolling statistics are grouped by ``(WELL_STR, DEPTH_SEG_ID)`` so
-       windows NEVER cross well boundaries or unlabeled/missing depth gaps.
-    2. **Fold-safe group encoding**: ``GROUP_CODE`` is NOT fitted globally on ``all_df``.
-       It is initialized to ``UNKNOWN_GROUP_CODE`` (``-1.0``) and MUST be fitted strictly
-       inside each training fold via :class:`StratigraphicGroupEncoder`.
-    3. **Application scope**: per-well P5/P95 normalization and centered rolling windows
-       assume complete open-hole logs (**offline full-well interpretation**, NOT real-time LWD).
-    """
-    df = all_df.copy()
-    df["WELL_STR"] = df["WELL"].astype(str)
-    df = df.sort_values(["WELL_STR", "DEPTH_MD"]).reset_index(drop=True)
-    df = clean_log_outliers(df)
-
-    # Log-transformed resistivities (safe against non-positive readings)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        rdep = pd.to_numeric(df["RDEP"], errors="coerce").to_numpy(dtype=np.float32)
-        rmed = pd.to_numeric(df["RMED"], errors="coerce").to_numpy(dtype=np.float32)
-        df["LOG10_RDEP"] = np.where(rdep > 0, np.log10(rdep), np.nan).astype(np.float32)
-        df["LOG10_RMED"] = np.where(rmed > 0, np.log10(rmed), np.nan).astype(np.float32)
-
-    # Rock-physics interaction features (label-free)
-    df["LOG10_RDEP_RMED_DIFF"] = (df["LOG10_RDEP"] - df["LOG10_RMED"]).astype(np.float32)
-    df["ND_CROSSOVER"] = (
-        (2.95 - (df["NPHI"] + 0.15) / 0.60) - df["RHOB"]
-    ).astype(np.float32)
-    df["PHI_D_APPROX"] = np.clip((2.65 - df["RHOB"]) / 1.65, -0.1, 0.6).astype(np.float32)
-
-    # Per-well calibration-drift normalization (label-free, offline full-well scope)
-    grp_w = df.groupby("WELL_STR", sort=False)
-    gr_p5 = grp_w["GR"].transform(lambda s: np.nanpercentile(s, 5) if s.notna().any() else np.nan)
-    gr_p95 = grp_w["GR"].transform(lambda s: np.nanpercentile(s, 95) if s.notna().any() else np.nan)
-    denom = np.maximum(gr_p95 - gr_p5, 1.0)
-    df["GR_NORM_WELL"] = np.clip((df["GR"] - gr_p5) / denom, -0.5, 2.0).astype(np.float32)
-    rhob_med = grp_w["RHOB"].transform("median")
-    df["RHOB_DEV_WELL"] = (df["RHOB"] - rhob_med).astype(np.float32)
-
-    # Vertical stratigraphic context (strictly within each well AND contiguous depth segment)
-    df["DEPTH_SEG_ID"] = assign_depth_segments(
-        df, well_col="WELL_STR", depth_col="DEPTH_MD", gap_threshold_m=gap_threshold_m
-    )
-    grp_seg = df.groupby(["WELL_STR", "DEPTH_SEG_ID"], sort=False)
-
+def _get_geo_feature_names() -> list[str]:
     short_cols: list[str] = []
     for col in ("GR", "RHOB", "NPHI", "DTC", "LOG10_RDEP"):
-        m_name = f"{col}_roll11_mean"
-        s_name = f"{col}_roll11_std"
-        df[m_name] = (
-            grp_seg[col]
-            .transform(lambda s: s.rolling(window=11, center=True, min_periods=1).mean())
-            .astype(np.float32)
-        )
-        df[s_name] = (
-            grp_seg[col]
-            .transform(lambda s: s.rolling(window=11, center=True, min_periods=1).std())
-            .astype(np.float32)
-        )
-        short_cols.extend([m_name, s_name])
-
-    df["GR_roll51_mean"] = (
-        grp_seg["GR"]
-        .transform(lambda s: s.rolling(window=51, center=True, min_periods=1).mean())
-        .astype(np.float32)
-    )
-    df["GR_TREND_51"] = (df["GR_roll11_mean"] - df["GR_roll51_mean"]).astype(np.float32)
-
-    # Placeholder only — MUST be fitted inside each CV training fold by StratigraphicGroupEncoder
-    df["GROUP_CODE"] = np.float32(UNKNOWN_GROUP_CODE)
-
-    geo_features = RAW_FEATURES + [
+        short_cols.extend([f"{col}_roll11_mean", f"{col}_roll11_std"])
+    return RAW_FEATURES + [
         "LOG10_RDEP_RMED_DIFF",
         "ND_CROSSOVER",
         "PHI_D_APPROX",
@@ -380,24 +353,582 @@ def build_feature_table(
         "GROUP_CODE",
     ]
 
+
+def build_single_well_full_features(
+    raw_well_df: pd.DataFrame,
+    gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
+    vsh_cutoff: float = DEFAULT_VSH_CUTOFF,
+    phi_cutoff: float = DEFAULT_PHI_CUTOFF,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Run QC, label-free petrophysics, and unsupervised features on ONE COMPLETE raw well.
+
+    Enforces the V2.1 unified pipeline order:
+    complete raw LAS -> outlier QC -> full-well label-free petrophysics ->
+    full-well unsupervised feature engineering (unlabeled valid logs participate!) ->
+    preserve stable unique ``SAMPLE_ID`` -> (later) filter valid labels for training.
+
+    Strictly distinguishes 4 data states:
+    1. Unlabeled rows with valid log curves (kept for baselines & rolling windows);
+    2. Labeled rows with partial curve missingness (flagged in ``HAS_PARTIAL_CURVE_MISSING``);
+    3. True measured-depth gaps > ``gap_threshold_m`` (increment ``DEPTH_SEG_ID``);
+    4. Duplicate depths (flagged in ``IS_DUPLICATE_DEPTH``).
+    """
+    df = raw_well_df.copy()
+    if "WELL_STR" not in df.columns:
+        df["WELL_STR"] = df["WELL"].astype(str) if "WELL" in df.columns else "UNKNOWN"
+    else:
+        df["WELL_STR"] = df["WELL_STR"].astype(str)
+    if "WELL" not in df.columns:
+        df["WELL"] = df["WELL_STR"]
+    if "GROUP" not in df.columns:
+        df["GROUP"] = "UNKNOWN"
+    if "CONFIDENCE" not in df.columns:
+        df["CONFIDENCE"] = np.nan
+    if "BS" not in df.columns:
+        df["BS"] = np.nan
+    if "LITHOLOGY_CODE" not in df.columns:
+        df["LITHOLOGY_CODE"] = pd.Series(pd.NA, index=df.index, dtype="Int64")
+
+    df = attach_sample_id(df)
+    df = df.sort_values("DEPTH_MD", kind="mergesort").reset_index(drop=True)
+
+    # Full-well QC + label-free petrophysics BEFORE any label filtering
+    df = evaluate_well_petrophysics(
+        df,
+        vsh_cutoff=vsh_cutoff,
+        phi_cutoff=phi_cutoff,
+        use_label_shale_baseline=False,
+    )
+    gr_clean = df.attrs.get("gr_clean")
+    gr_shale = df.attrs.get("gr_shale")
+    phi_sh = df.attrs.get("phi_sh")
+    phi_sh_source = df.attrs.get("phi_sh_source")
+
+    # Ensure raw base columns exist (as numeric float32) even on sparse test frames
+    for base_c in ("GR", "RDEP", "RMED", "RHOB", "NPHI", "DTC", "PEF", "CALI", "DEPTH_MD", "Z_LOC"):
+        if base_c not in df.columns:
+            df[base_c] = np.nan
+
+    # 4-category data-state diagnostics on the cleaned full well
+    has_label = df["LITHOLOGY_CODE"].notna().to_numpy(dtype=bool)
+    present_core = [c for c in CORE_LOG_CHECK_COLS if c in df.columns]
+    curve_nonnull = df[present_core].apply(pd.to_numeric, errors="coerce").notna()
+    any_valid_log = curve_nonnull.any(axis=1).to_numpy(dtype=bool)
+    partial_curve_missing = (~curve_nonnull.all(axis=1)).to_numpy(dtype=bool)
+
+    depth_num = pd.to_numeric(df["DEPTH_MD"], errors="coerce").to_numpy(dtype=float)
+    is_dup_depth = np.zeros(len(df), dtype=bool)
+    if len(depth_num) > 1:
+        finite_pair = np.isfinite(depth_num[1:]) & np.isfinite(depth_num[:-1])
+        is_dup_depth[1:] = finite_pair & (depth_num[1:] == depth_num[:-1])
+
+    df["HAS_VALID_LABEL"] = has_label
+    df["IS_DUPLICATE_DEPTH"] = is_dup_depth
+    df["HAS_PARTIAL_CURVE_MISSING"] = partial_curve_missing
+
+    # Log-transformed resistivities (safe against non-positive readings)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rdep = pd.to_numeric(df["RDEP"], errors="coerce").to_numpy(dtype=np.float32)
+        rmed = pd.to_numeric(df["RMED"], errors="coerce").to_numpy(dtype=np.float32)
+        df["LOG10_RDEP"] = np.where(rdep > 0, np.log10(rdep), np.nan).astype(np.float32)
+        df["LOG10_RMED"] = np.where(rmed > 0, np.log10(rmed), np.nan).astype(np.float32)
+
+    # Rock-physics interaction features (label-free, full-well)
+    rhob_s = pd.to_numeric(df["RHOB"], errors="coerce")
+    nphi_s = pd.to_numeric(df["NPHI"], errors="coerce")
+    gr_s = pd.to_numeric(df["GR"], errors="coerce")
+    df["LOG10_RDEP_RMED_DIFF"] = (df["LOG10_RDEP"] - df["LOG10_RMED"]).astype(np.float32)
+    df["ND_CROSSOVER"] = ((2.95 - (nphi_s + 0.15) / 0.60) - rhob_s).astype(np.float32)
+    df["PHI_D_APPROX"] = np.clip((2.65 - rhob_s) / 1.65, -0.1, 0.6).astype(np.float32)
+
+    # Per-well calibration-drift normalization on the COMPLETE raw well (offline full-well scope)
+    if gr_s.notna().any():
+        gr_p5_val = float(np.nanpercentile(gr_s, 5))
+        gr_p95_val = float(np.nanpercentile(gr_s, 95))
+        denom = max(gr_p95_val - gr_p5_val, 1.0)
+        df["GR_NORM_WELL"] = np.clip((gr_s - gr_p5_val) / denom, -0.5, 2.0).astype(np.float32)
+    else:
+        df["GR_NORM_WELL"] = np.float32(np.nan)
+    rhob_med_val = float(rhob_s.median()) if rhob_s.notna().any() else np.nan
+    df["RHOB_DEV_WELL"] = (rhob_s - rhob_med_val).astype(np.float32)
+
+    # Contiguous depth segments on the COMPLETE raw well grid (true depth gaps break segments)
+    df["DEPTH_SEG_ID"] = assign_depth_segments(
+        df, well_col="WELL_STR", depth_col="DEPTH_MD", gap_threshold_m=gap_threshold_m
+    )
+    grp_seg = df.groupby("DEPTH_SEG_ID", sort=False)
+
+    for col in ("GR", "RHOB", "NPHI", "DTC", "LOG10_RDEP"):
+        s_col = pd.to_numeric(df[col], errors="coerce")
+        df[col] = s_col
+        df[f"{col}_roll11_mean"] = (
+            grp_seg[col]
+            .transform(lambda s: s.rolling(window=11, center=True, min_periods=1).mean())
+            .astype(np.float32)
+        )
+        df[f"{col}_roll11_std"] = (
+            grp_seg[col]
+            .transform(lambda s: s.rolling(window=11, center=True, min_periods=1).std())
+            .astype(np.float32)
+        )
+
+    df["GR_roll51_mean"] = (
+        grp_seg["GR"]
+        .transform(lambda s: s.rolling(window=51, center=True, min_periods=1).mean())
+        .astype(np.float32)
+    )
+    df["GR_TREND_51"] = (df["GR_roll11_mean"] - df["GR_roll51_mean"]).astype(np.float32)
+
+    # Placeholder only — MUST be fitted inside each CV training fold by StratigraphicGroupEncoder
+    df["GROUP_CODE"] = np.float32(UNKNOWN_GROUP_CODE)
+
+    geo_features = _get_geo_feature_names()
     leaked = FORBIDDEN_FEATURE_COLS.intersection(set(RAW_FEATURES) | set(geo_features))
     assert not leaked, f"Forbidden label/confidence columns leaked into features: {sorted(leaked)}"
 
     keep_cols = [
+        "SAMPLE_ID",
         "WELL_STR",
         "DEPTH_SEG_ID",
         "GROUP",
         "LITHOLOGY_CODE",
         "CONFIDENCE",
         "BS",
+        *QC_FLAG_COLS,
+        *PETRO_CARRY_COLS,
         *geo_features,
     ]
     out = df[keep_cols].copy()
-    assert not out.columns.duplicated().any(), "Duplicate columns in feature table!"
+    assert not out.columns.duplicated().any(), "Duplicate columns in single-well feature table!"
     for c in RAW_FEATURES:
-        out[c] = out[c].astype(np.float32)
-    group_meta = {"encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder"}
-    return out, RAW_FEATURES.copy(), geo_features, group_meta
+        out[c] = pd.to_numeric(out[c], errors="coerce").astype(np.float32)
+    for c in ("VSH", "PHI_D", "PHI_S", "PHI_ND", "PHI_E"):
+        out[c] = pd.to_numeric(out[c], errors="coerce").astype(np.float32)
+
+    if gr_clean is not None:
+        out.attrs["gr_clean"] = gr_clean
+    if gr_shale is not None:
+        out.attrs["gr_shale"] = gr_shale
+    if phi_sh is not None:
+        out.attrs["phi_sh"] = phi_sh
+    if phi_sh_source is not None:
+        out.attrs["phi_sh_source"] = phi_sh_source
+
+    n_gaps = int(df["DEPTH_SEG_ID"].nunique() - 1) if len(df) else 0
+    well_stats = {
+        "n_raw_rows": int(len(df)),
+        "n_labeled_rows": int(has_label.sum()),
+        "n_unlabeled_with_valid_logs": int((~has_label & any_valid_log).sum()),
+        "n_labeled_partial_curve_missing": int((has_label & partial_curve_missing).sum()),
+        "n_true_depth_gaps": max(n_gaps, 0),
+        "n_duplicate_depths": int(is_dup_depth.sum()),
+    }
+    return out, well_stats
+
+
+def build_feature_table(
+    all_df: pd.DataFrame,
+    gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
+    filter_labeled: bool = False,
+) -> tuple[pd.DataFrame, list[str], list[str], dict[str, object]]:
+    """Build full-well petrophysics & unsupervised features per well before optional label filtering."""
+    df = all_df.copy()
+    df["WELL_STR"] = df["WELL"].astype(str) if "WELL" in df.columns else df["WELL_STR"].astype(str)
+    df = attach_sample_id(df)
+
+    chunks: list[pd.DataFrame] = []
+    agg_stats = {
+        "n_raw_rows": 0,
+        "n_labeled_rows": 0,
+        "n_unlabeled_with_valid_logs": 0,
+        "n_labeled_partial_curve_missing": 0,
+        "n_true_depth_gaps": 0,
+        "n_duplicate_depths": 0,
+    }
+    for _, w_df in df.groupby("WELL_STR", sort=True):
+        w_feat, w_stats = build_single_well_full_features(
+            w_df, gap_threshold_m=gap_threshold_m
+        )
+        for k in agg_stats:
+            agg_stats[k] += int(w_stats[k])
+        if filter_labeled:
+            w_feat = w_feat[w_feat["LITHOLOGY_CODE"].notna()].copy()
+        if not w_feat.empty:
+            chunks.append(w_feat)
+
+    geo_features = _get_geo_feature_names()
+    if chunks:
+        out = pd.concat(chunks, ignore_index=True)
+    else:
+        empty_cols = [
+            "SAMPLE_ID", "WELL_STR", "DEPTH_SEG_ID", "GROUP", "LITHOLOGY_CODE", "CONFIDENCE", "BS",
+            *QC_FLAG_COLS, *PETRO_CARRY_COLS, *geo_features,
+        ]
+        out = pd.DataFrame(columns=empty_cols)
+
+    assert not out.columns.duplicated().any(), "Duplicate columns in feature table!"
+    assert out["SAMPLE_ID"].nunique() == len(out), "SAMPLE_ID must be globally unique!"
+
+    meta: dict[str, object] = {
+        "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
+        "feature_grid_policy": "full_raw_well_before_label_filter",
+        "diagnostics": agg_stats,
+    }
+    return out, RAW_FEATURES.copy(), geo_features, meta
+
+
+def build_supervised_feature_table_from_las(
+    las_dir: Path = LAS_DIR,
+    group_tops_df: pd.DataFrame | None = None,
+    well_ids: list[str] | None = None,
+    gap_threshold_m: float = ROLLING_GAP_THRESHOLD_M,
+    save_path: Path | None = SUPERVISED_FEATURES_V2_PATH,
+    force: bool = False,
+) -> tuple[pd.DataFrame, list[str], list[str], dict[str, object]]:
+    """Memory-controlled per-well LAS builder: full-well features first, label filter last."""
+    from src.data_loader import list_las_files, well_id_from_path
+
+    geo_features = _get_geo_feature_names()
+    if save_path is not None and save_path.exists() and not force and well_ids is None:
+        feat_df = pd.read_parquet(save_path)
+        meta = {
+            "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
+            "feature_grid_policy": "full_raw_well_before_label_filter",
+            "loaded_from_parquet": str(save_path),
+        }
+        return feat_df, RAW_FEATURES.copy(), geo_features, meta
+
+    if group_tops_df is None:
+        group_tops_df = load_lithostratigraphy("group")
+
+    las_paths = list_las_files(las_dir)
+    if well_ids is not None:
+        wanted = {w.strip().replace("_", "/").lower() for w in well_ids}
+        las_paths = [p for p in las_paths if well_id_from_path(p).lower() in wanted]
+    if not las_paths:
+        raise FileNotFoundError(f"No matching .las files found under {las_dir}")
+
+    chunks: list[pd.DataFrame] = []
+    agg_stats = {
+        "n_raw_rows": 0,
+        "n_labeled_rows": 0,
+        "n_unlabeled_with_valid_logs": 0,
+        "n_labeled_partial_curve_missing": 0,
+        "n_true_depth_gaps": 0,
+        "n_duplicate_depths": 0,
+    }
+    for path in las_paths:
+        raw_w = load_single_well(path, group_tops_df=group_tops_df)
+        w_feat, w_stats = build_single_well_full_features(raw_w, gap_threshold_m=gap_threshold_m)
+        for k in agg_stats:
+            agg_stats[k] += int(w_stats[k])
+        sup = w_feat[w_feat["LITHOLOGY_CODE"].notna()].copy()
+        if not sup.empty:
+            sup["LITHOLOGY_CODE"] = pd.to_numeric(sup["LITHOLOGY_CODE"], errors="raise").round().astype("int32")
+            sup["GROUP"] = sup["GROUP"].astype(str)
+            chunks.append(sup)
+
+    feat_df = pd.concat(chunks, ignore_index=True)
+    feat_df["WELL_STR"] = feat_df["WELL_STR"].astype(str)
+    feat_df["SAMPLE_ID"] = feat_df["SAMPLE_ID"].astype(str)
+    assert feat_df["SAMPLE_ID"].nunique() == len(feat_df), "SAMPLE_ID collision across LAS wells!"
+
+    if save_path is not None:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        feat_df.to_parquet(save_path, index=False)
+
+    meta: dict[str, object] = {
+        "encoding_policy": "fitted_per_training_fold_via_StratigraphicGroupEncoder",
+        "feature_grid_policy": "full_raw_well_before_label_filter",
+        "diagnostics": agg_stats,
+        "n_wells_processed": int(len(las_paths)),
+    }
+    return feat_df, RAW_FEATURES.copy(), geo_features, meta
+
+
+def compute_data_fingerprint(feat_df: pd.DataFrame) -> str:
+    """Compute a deterministic SHA-256 fingerprint of supervised rows and key curves."""
+    h = hashlib.sha256()
+    sids = feat_df["SAMPLE_ID"].astype(str).to_numpy()
+    order = np.argsort(sids, kind="mergesort")
+    h.update(str(len(feat_df)).encode("utf-8"))
+    for sid in sids[order]:
+        h.update(sid.encode("utf-8"))
+        h.update(b"|")
+    y = pd.to_numeric(feat_df["LITHOLOGY_CODE"], errors="coerce").fillna(-1).round().astype(np.int64).to_numpy()[order]
+    h.update(y.tobytes())
+    gr = pd.to_numeric(feat_df["GR"], errors="coerce").fillna(-9999.0).astype(np.float32).to_numpy()[order]
+    h.update(np.round(gr, 3).tobytes())
+    return h.hexdigest()
+
+
+def compute_pipeline_signature(
+    experiment_config: dict[str, object],
+    raw_cols: list[str],
+    geo_cols: list[str],
+    data_fingerprint: str,
+    split_fingerprint: str,
+    showcase_well: str,
+    pipeline_version: str = "v2.1",
+) -> str:
+    """Compute canonical SHA-256 signature preventing stale cache reuse."""
+    payload = {
+        "pipeline_version": pipeline_version,
+        "experiment_config": experiment_config,
+        "raw_cols": raw_cols,
+        "geo_cols": geo_cols,
+        "data_fingerprint": data_fingerprint,
+        "split_fingerprint": split_fingerprint,
+        "showcase_well": showcase_well,
+    }
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _get_dependency_versions() -> dict[str, str]:
+    import pyarrow
+
+    return {
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "pandas": pd.__version__,
+        "scikit-learn": sklearn.__version__,
+        "xgboost": xgb.__version__,
+        "pyarrow": pyarrow.__version__,
+    }
+
+
+def save_fold_xgb_bundle(
+    clf: xgb.XGBClassifier,
+    feature_names: list[str],
+    uniq_classes: np.ndarray,
+    fold_idx: int,
+    model_tag: str,
+    models_dir: Path,
+    train_wells: list[str],
+    val_wells: list[str],
+    random_state: int,
+    experiment_config: dict[str, object],
+    group_encoder: StratigraphicGroupEncoder | None = None,
+    preprocessing_params: dict[str, object] | None = None,
+) -> Path:
+    """Persist an XGBoost fold model and full metadata JSON for reproducible post-hoc SHAP."""
+    models_dir.mkdir(parents=True, exist_ok=True)
+    model_filename = f"{model_tag}_fold{fold_idx}.json"
+    meta_filename = f"{model_tag}_fold{fold_idx}_meta.json"
+    model_path = models_dir / model_filename
+    meta_path = models_dir / meta_filename
+
+    clf.save_model(model_path)
+    uniq_list = [int(c) for c in uniq_classes]
+    meta = {
+        "model_file": model_filename,
+        "model_tag": model_tag,
+        "fold": int(fold_idx),
+        "feature_names": list(feature_names),
+        "uniq_classes": uniq_list,
+        "code_to_local": {str(c): i for i, c in enumerate(uniq_list)},
+        "local_to_code": {str(i): c for i, c in enumerate(uniq_list)},
+        "group_encoder_mapping": dict(group_encoder.mapping_) if group_encoder is not None else None,
+        "unknown_group_code": float(group_encoder.unknown_value) if group_encoder is not None else UNKNOWN_GROUP_CODE,
+        "preprocessing_params": preprocessing_params or {},
+        "experiment_config": experiment_config,
+        "train_wells": sorted(str(w) for w in train_wells),
+        "val_wells": sorted(str(w) for w in val_wells),
+        "random_state": int(random_state),
+        "dependency_versions": _get_dependency_versions(),
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return meta_path
+
+
+def load_fold_xgb_bundle(meta_path: Path | str) -> dict[str, object]:
+    """Reload a saved XGBoost fold model bundle and its fold-specific encoder/metadata."""
+    mp = Path(meta_path)
+    meta = json.loads(mp.read_text(encoding="utf-8"))
+    model_path = mp.parent / str(meta["model_file"])
+    clf = xgb.XGBClassifier()
+    clf.load_model(model_path)
+
+    group_encoder = None
+    if meta.get("group_encoder_mapping") is not None:
+        group_encoder = StratigraphicGroupEncoder(
+            unknown_value=float(meta.get("unknown_group_code", UNKNOWN_GROUP_CODE))
+        )
+        group_encoder.mapping_ = {str(k): float(v) for k, v in meta["group_encoder_mapping"].items()}
+
+    return {
+        "model": clf,
+        "meta": meta,
+        "group_encoder": group_encoder,
+        "uniq_classes": np.asarray(meta["uniq_classes"], dtype=np.int32),
+        "feature_names": list(meta["feature_names"]),
+    }
+
+
+def predict_with_fold_bundle(bundle: dict[str, object], feat_df: pd.DataFrame) -> np.ndarray:
+    """Predict FORCE lithology codes from a reloaded fold bundle with exact column alignment."""
+    clf: xgb.XGBClassifier = bundle["model"]  # type: ignore[assignment]
+    feature_names: list[str] = bundle["feature_names"]  # type: ignore[assignment]
+    uniq_classes: np.ndarray = bundle["uniq_classes"]  # type: ignore[assignment]
+    group_encoder: StratigraphicGroupEncoder | None = bundle["group_encoder"]  # type: ignore[assignment]
+
+    X_df = feat_df.copy()
+    if "GROUP_CODE" in feature_names and group_encoder is not None:
+        X_df["GROUP_CODE"] = group_encoder.transform(X_df["GROUP"])
+
+    X = X_df[feature_names].to_numpy(dtype=np.float32)
+    pred_local = clf.predict(X).astype(np.int32)
+    return uniq_classes[pred_local]
+
+
+def validate_oof_predictions(
+    oof_df: pd.DataFrame,
+    expected_sample_ids: np.ndarray | pd.Series,
+    penalty_matrix_np: np.ndarray,
+    benchmark_df: pd.DataFrame,
+) -> None:
+    """Validate all 5 mandatory invariants of the persisted full OOF prediction table."""
+    missing_cols = [c for c in OOF_REQUIRED_COLS if c not in oof_df.columns]
+    if missing_cols:
+        raise ValueError(f"OOF DataFrame missing required columns: {missing_cols}")
+
+    if oof_df["SAMPLE_ID"].isna().any() or oof_df["SAMPLE_ID"].nunique() != len(oof_df):
+        raise ValueError("OOF SAMPLE_ID must be non-null and globally unique.")
+    expected_set = set(pd.Series(expected_sample_ids).astype(str))
+    actual_set = set(oof_df["SAMPLE_ID"].astype(str))
+    if expected_set != actual_set:
+        raise ValueError(
+            f"OOF SAMPLE_ID set mismatch: expected {len(expected_set)}, actual {len(actual_set)}."
+        )
+    if oof_df["FOLD"].isna().any():
+        raise ValueError("OOF contains unassigned FOLD values.")
+
+    pred_cols = {
+        "Logistic Regression\n(Raw Logs)": "PRED_LR",
+        "Random Forest\n(Raw Logs)": "PRED_RF",
+        "XGBoost\n(Raw Point Logs)": "PRED_XGB_RAW",
+        "XGBoost\n(+Geo Context)": "PRED_XGB_GEO",
+    }
+    y_true = pd.to_numeric(oof_df["TRUE_CODE"], errors="raise").to_numpy(dtype=np.int32)
+    for model_name, pcol in pred_cols.items():
+        if oof_df[pcol].isna().any():
+            raise ValueError(f"OOF prediction column '{pcol}' contains NaN/unassigned values.")
+        y_pred = pd.to_numeric(oof_df[pcol], errors="raise").to_numpy(dtype=np.int32)
+        unknown = sorted({int(c) for c in y_pred if int(c) not in CODE_TO_IDX})
+        if unknown:
+            raise ValueError(f"OOF column '{pcol}' has unknown FORCE codes: {unknown}")
+
+        recomputed = evaluate_predictions(y_true, y_pred, penalty_matrix_np)
+        row_match = benchmark_df[benchmark_df["model"] == model_name]
+        if row_match.empty:
+            raise ValueError(f"Model '{model_name}' not found in benchmark_df.")
+        ref = row_match.iloc[0]
+        for key in ("accuracy", "weighted_f1", "macro_f1", "sandstone_f1", "mean_penalty"):
+            if not np.isclose(float(recomputed[key]), float(ref[key]), atol=1e-10, rtol=1e-10):
+                raise ValueError(
+                    f"OOF metric mismatch for {model_name} [{key}]: "
+                    f"recomputed={recomputed[key]} vs benchmark={ref[key]}"
+                )
+
+
+def compute_per_well_metrics(
+    oof_df: pd.DataFrame,
+    penalty_matrix_np: np.ndarray,
+) -> pd.DataFrame:
+    """Compute per-well blind metrics from persisted full OOF predictions."""
+    rows: list[dict[str, object]] = []
+    for wid, grp in oof_df.groupby("WELL", sort=True):
+        yt = grp["TRUE_CODE"].to_numpy(dtype=np.int32)
+        m_raw = evaluate_predictions(yt, grp["PRED_XGB_RAW"].to_numpy(dtype=np.int32), penalty_matrix_np)
+        m_geo = evaluate_predictions(yt, grp["PRED_XGB_GEO"].to_numpy(dtype=np.int32), penalty_matrix_np)
+        rows.append(
+            {
+                "WELL": str(wid),
+                "FOLD": int(grp["FOLD"].iloc[0]),
+                "n_samples": int(len(grp)),
+                "n_true_classes": int(pd.Series(yt).nunique()),
+                "xgb_raw_accuracy": round(m_raw["accuracy"], 6),
+                "xgb_raw_macro_f1_present": round(m_raw["macro_f1_present"], 6),
+                "xgb_raw_sandstone_f1": round(m_raw["sandstone_f1"], 6),
+                "xgb_raw_mean_penalty": round(m_raw["mean_penalty"], 6),
+                "xgb_geo_accuracy": round(m_geo["accuracy"], 6),
+                "xgb_geo_macro_f1_present": round(m_geo["macro_f1_present"], 6),
+                "xgb_geo_sandstone_f1": round(m_geo["sandstone_f1"], 6),
+                "xgb_geo_mean_penalty": round(m_geo["mean_penalty"], 6),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def compute_per_lithology_metrics(
+    oof_df: pd.DataFrame,
+    penalty_matrix_np: np.ndarray,
+) -> pd.DataFrame:
+    """Compute per-lithology precision, recall, F1, and penalty stats from OOF predictions."""
+    yt = oof_df["TRUE_CODE"].to_numpy(dtype=np.int32)
+    yp_raw = oof_df["PRED_XGB_RAW"].to_numpy(dtype=np.int32)
+    yp_geo = oof_df["PRED_XGB_GEO"].to_numpy(dtype=np.int32)
+    true_idx = np.array([CODE_TO_IDX[int(c)] for c in yt], dtype=np.int32)
+    raw_idx = np.array([CODE_TO_IDX[int(c)] for c in yp_raw], dtype=np.int32)
+    geo_idx = np.array([CODE_TO_IDX[int(c)] for c in yp_geo], dtype=np.int32)
+    pen_raw = penalty_matrix_np[true_idx, raw_idx]
+    pen_geo = penalty_matrix_np[true_idx, geo_idx]
+
+    rows: list[dict[str, object]] = []
+    for code in SCORING_CODE_ORDER:
+        t_mask = yt == code
+        support = int(t_mask.sum())
+        n_wells = int(oof_df.loc[t_mask, "WELL"].nunique()) if support > 0 else 0
+        rec: dict[str, object] = {
+            "lithology_code": int(code),
+            "lithology_cn": LITHOLOGY_INFO[code]["cn"],
+            "lithology_en": LITHOLOGY_INFO[code]["en"],
+            "support": support,
+            "n_wells_present": n_wells,
+        }
+        for tag, yp, pen in (("xgb_raw", yp_raw, pen_raw), ("xgb_geo", yp_geo, pen_geo)):
+            p_mask = yp == code
+            tp = int((t_mask & p_mask).sum())
+            fp = int((~t_mask & p_mask).sum())
+            fn = int((t_mask & ~p_mask).sum())
+            prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            f1 = 2 * prec * recall / (prec + recall) if (prec + recall) > 0 else 0.0
+            rec[f"{tag}_pred_count"] = tp + fp
+            rec[f"{tag}_precision"] = round(prec, 6)
+            rec[f"{tag}_recall"] = round(recall, 6)
+            rec[f"{tag}_f1"] = round(f1, 6)
+            rec[f"{tag}_mean_penalty"] = round(float(pen[t_mask].mean()), 6) if support > 0 else np.nan
+        rows.append(rec)
+    return pd.DataFrame(rows)
+
+
+def compute_per_group_metrics(
+    oof_df: pd.DataFrame,
+    penalty_matrix_np: np.ndarray,
+) -> pd.DataFrame:
+    """Compute per-stratigraphic-group blind metrics from persisted full OOF predictions."""
+    rows: list[dict[str, object]] = []
+    for gname, grp in oof_df.groupby(oof_df["GROUP"].astype(str), sort=True):
+        yt = grp["TRUE_CODE"].to_numpy(dtype=np.int32)
+        m_raw = evaluate_predictions(yt, grp["PRED_XGB_RAW"].to_numpy(dtype=np.int32), penalty_matrix_np)
+        m_geo = evaluate_predictions(yt, grp["PRED_XGB_GEO"].to_numpy(dtype=np.int32), penalty_matrix_np)
+        rows.append(
+            {
+                "GROUP": str(gname),
+                "n_wells": int(grp["WELL"].nunique()),
+                "n_samples": int(len(grp)),
+                "n_true_sandstone": int((yt == SANDSTONE_CODE).sum()),
+                "xgb_raw_accuracy": round(m_raw["accuracy"], 6),
+                "xgb_raw_sandstone_f1": round(m_raw["sandstone_f1"], 6),
+                "xgb_raw_mean_penalty": round(m_raw["mean_penalty"], 6),
+                "xgb_geo_accuracy": round(m_geo["accuracy"], 6),
+                "xgb_geo_sandstone_f1": round(m_geo["sandstone_f1"], 6),
+                "xgb_geo_mean_penalty": round(m_geo["mean_penalty"], 6),
+            }
+        )
+    return pd.DataFrame(rows).sort_values("n_samples", ascending=False).reset_index(drop=True)
 
 
 def get_or_create_well_splits(
@@ -633,37 +1164,106 @@ def _compute_shap_summary(
 
 
 def run_full_phase3_pipeline(
-    all_df: pd.DataFrame,
-    penalty_matrix_df: pd.DataFrame,
+    all_df: pd.DataFrame | None = None,
+    penalty_matrix_df: pd.DataFrame | None = None,
     showcase_well: str = SHOWCASE_WELL,
     use_cache: bool = True,
-    random_state: int = int(EXPERIMENT_CONFIG["random_state"]),
+    random_state: int | None = None,
     splits_manifest_path: Path | None = CV_WELL_SPLITS_PATH,
     force_new_splits: bool = False,
+    las_dir: Path | None = None,
+    well_ids: list[str] | None = None,
+    experiment_config: dict[str, object] | None = None,
+    cache_path: Path = PHASE3_V2_CACHE_PATH,
+    oof_path: Path | None = OOF_PREDICTIONS_V2_PATH,
+    per_well_path: Path | None = PER_WELL_METRICS_V2_PATH,
+    per_lith_path: Path | None = PER_LITHOLOGY_METRICS_V2_PATH,
+    per_group_path: Path | None = PER_GROUP_METRICS_V2_PATH,
+    save_models: bool = True,
+    models_dir: Path | None = MODELS_V2_DIR,
+    run_leakage_audit_flag: bool = True,
+    supervised_features_path: Path | None = SUPERVISED_FEATURES_V2_PATH,
+    force_rebuild_features: bool = False,
 ) -> dict:
-    """Execute controlled V2.0 leakage audit, 5-fold blind-well CV, SHAP, and error audit."""
-    if use_cache and PHASE3_CACHE_PATH.exists():
-        with open(PHASE3_CACHE_PATH, "rb") as f:
-            return pickle.load(f)
-
+    """Execute controlled V2.1 full-well feature, blind CV, OOF & model persistence pipeline."""
+    if penalty_matrix_df is None:
+        raise ValueError("penalty_matrix_df must be provided.")
     validate_scoring_matrix_alignment(penalty_matrix_df)
+
+    exp_cfg = dict(EXPERIMENT_CONFIG if experiment_config is None else experiment_config)
+    if random_state is None:
+        random_state = int(exp_cfg["random_state"])
+    else:
+        exp_cfg["random_state"] = int(random_state)
 
     t_start = time.time()
     penalty_matrix_np = penalty_matrix_df.to_numpy(dtype=np.float64)
-    n_splits = int(EXPERIMENT_CONFIG["n_splits"])
-    xgb_params_base = dict(EXPERIMENT_CONFIG["xgb_controlled_params"])
-    rf_params_base = dict(EXPERIMENT_CONFIG["rf_baseline_params"])
-    lr_params_base = dict(EXPERIMENT_CONFIG["lr_baseline_params"])
-    sample_weight = EXPERIMENT_CONFIG["sample_weight"]
+    n_splits = int(exp_cfg["n_splits"])
+    xgb_params_base = dict(exp_cfg["xgb_controlled_params"])
+    rf_params_base = dict(exp_cfg["rf_baseline_params"])
+    lr_params_base = dict(exp_cfg["lr_baseline_params"])
+    sample_weight = exp_cfg.get("sample_weight")
     if sample_weight is not None:
-        raise NotImplementedError("Non-None sample_weight requires explicit V2.0 config update.")
+        raise NotImplementedError("Non-None sample_weight requires explicit V2.1 config update.")
 
-    feat_df, raw_cols, geo_cols, group_meta = build_feature_table(
-        all_df, gap_threshold_m=float(EXPERIMENT_CONFIG["rolling_gap_threshold_m"])
+    # Step 1: Build full-well petrophysics + unsupervised features BEFORE label filtering
+    if all_df is None:
+        target_las_dir = LAS_DIR if las_dir is None else Path(las_dir)
+        feat_df, raw_cols, geo_cols, group_meta = build_supervised_feature_table_from_las(
+            las_dir=target_las_dir,
+            well_ids=well_ids,
+            gap_threshold_m=float(exp_cfg["rolling_gap_threshold_m"]),
+            save_path=supervised_features_path,
+            force=force_rebuild_features,
+        )
+    else:
+        feat_df, raw_cols, geo_cols, group_meta = build_feature_table(
+            all_df,
+            gap_threshold_m=float(exp_cfg["rolling_gap_threshold_m"]),
+            filter_labeled=True,
+        )
+
+    feat_df["LITHOLOGY_CODE"] = pd.to_numeric(feat_df["LITHOLOGY_CODE"], errors="raise").round().astype(np.int32)
+    feat_df["SAMPLE_ID"] = feat_df["SAMPLE_ID"].astype(str)
+    feat_df["WELL_STR"] = feat_df["WELL_STR"].astype(str)
+    feat_df["GROUP"] = feat_df["GROUP"].astype(str)
+
+    # Resolve/persist well split manifest and compute pipeline signature for cache safety
+    folds, well_splits_df = get_or_create_well_splits(
+        feat_df=feat_df,
+        n_splits=n_splits,
+        manifest_path=splits_manifest_path,
+        force=force_new_splits,
     )
+    data_fp = compute_data_fingerprint(feat_df)
+    split_fp = hashlib.sha256(
+        well_splits_df[["well_id", "fold"]].to_csv(index=False).encode("utf-8")
+    ).hexdigest()
+    expected_sig = compute_pipeline_signature(
+        experiment_config=exp_cfg,
+        raw_cols=raw_cols,
+        geo_cols=geo_cols,
+        data_fingerprint=data_fp,
+        split_fingerprint=split_fp,
+        showcase_well=showcase_well,
+        pipeline_version=str(exp_cfg.get("version", "v2.1")),
+    )
+
+    if use_cache and cache_path.exists():
+        with open(cache_path, "rb") as f:
+            cached = pickle.load(f)
+        cache_sig = cached.get("pipeline_signature")
+        oof_ok = (oof_path is None) or Path(oof_path).exists()
+        if cache_sig == expected_sig and oof_ok:
+            return cached
+        print(
+            f"[CACHE INVALIDATED] Expected signature {expected_sig[:12]}... "
+            f"!= cached {str(cache_sig)[:12]}... (or missing OOF file). Recomputing."
+        )
+
     print(
-        f"[1/5] Built cleaned feature table: {len(feat_df):,} rows, "
-        f"{len(raw_cols)} raw features, {len(geo_cols)} geo+context features ..."
+        f"[1/5] Ready supervised feature table (full-well grid first): {len(feat_df):,} rows, "
+        f"{feat_df['WELL_STR'].nunique()} wells, {len(raw_cols)} raw / {len(geo_cols)} geo+context features ..."
     )
     y_all = feat_df["LITHOLOGY_CODE"].to_numpy(dtype=np.int32)
     grp_names_all = feat_df["GROUP"].to_numpy()
@@ -671,16 +1271,14 @@ def run_full_phase3_pipeline(
     X_raw = feat_df[raw_cols].to_numpy(dtype=np.float32)
     X_geo_base = feat_df[geo_cols].to_numpy(dtype=np.float32)
 
-    print("[2/5] Running controlled data-leakage audit (Random 5-Fold vs Well-Grouped 5-Fold) ...")
-    leakage_df = run_leakage_audit(feat_df, geo_cols, penalty_matrix_np, random_state=random_state)
-    print(leakage_df.to_string(index=False))
+    if run_leakage_audit_flag:
+        print("[2/5] Running controlled data-leakage audit (Random 5-Fold vs Well-Grouped 5-Fold) ...")
+        leakage_df = run_leakage_audit(feat_df, geo_cols, penalty_matrix_np, random_state=random_state)
+        print(leakage_df.to_string(index=False))
+    else:
+        print("[2/5] Skipping leakage audit (run_leakage_audit_flag=False).")
+        leakage_df = pd.DataFrame()
 
-    folds, well_splits_df = get_or_create_well_splits(
-        feat_df=feat_df,
-        n_splits=n_splits,
-        manifest_path=splits_manifest_path,
-        force=force_new_splits,
-    )
     print(
         f"[3/5] Running controlled {n_splits}-fold well-grouped blind CV on "
         f"{len(y_all):,} rows ({feat_df['WELL_STR'].nunique()} wells) "
@@ -690,17 +1288,24 @@ def run_full_phase3_pipeline(
     oof_rf = np.empty_like(y_all)
     oof_xgb_raw = np.empty_like(y_all)
     oof_xgb_geo = np.empty_like(y_all)
+    oof_fold = np.full(len(y_all), -1, dtype=np.int32)
 
     showcase_model = None
     showcase_uniq = None
     showcase_val_idx = None
+    showcase_fold_num = -1
     showcase_group_map: dict[int, str] = {}
     showcase_X_val_geo = None
     showcase_mask = (feat_df["WELL_STR"] == showcase_well).to_numpy()
+    saved_model_manifests: list[str] = []
 
     rng = np.random.default_rng(random_state)
     for fold_i, (tr_idx, va_idx) in enumerate(folds, start=1):
         t_f = time.time()
+        oof_fold[va_idx] = fold_i - 1
+        tr_wells = sorted(set(feat_df["WELL_STR"].to_numpy()[tr_idx]))
+        va_wells = sorted(set(feat_df["WELL_STR"].to_numpy()[va_idx]))
+
         # Deterministic subsample for Logistic Regression only (evaluated on 100% blind fold)
         lr_cap = min(int(lr_params_base["max_train_samples"]), len(tr_idx))
         lr_sub = rng.choice(tr_idx, size=lr_cap, replace=False)
@@ -733,7 +1338,7 @@ def run_full_phase3_pipeline(
         fold_xgb_params = {**xgb_params_base, "random_state": random_state + fold_i}
 
         # XGBoost on raw point logs (100% of fold)
-        pred_raw, _, _ = _fit_predict_xgb(
+        pred_raw, clf_raw, uniq_raw = _fit_predict_xgb(
             X_raw[tr_idx],
             y_all[tr_idx],
             X_raw[va_idx],
@@ -757,11 +1362,47 @@ def run_full_phase3_pipeline(
         )
         oof_xgb_geo[va_idx] = pred_geo
 
+        if save_models and models_dir is not None:
+            raw_meta_p = save_fold_xgb_bundle(
+                clf=clf_raw,
+                feature_names=raw_cols,
+                uniq_classes=uniq_raw,
+                fold_idx=fold_i - 1,
+                model_tag="xgb_raw",
+                models_dir=Path(models_dir),
+                train_wells=tr_wells,
+                val_wells=va_wells,
+                random_state=random_state + fold_i,
+                experiment_config=exp_cfg,
+                group_encoder=None,
+                preprocessing_params={"missing_value_policy": "native_nan"},
+            )
+            geo_meta_p = save_fold_xgb_bundle(
+                clf=clf_geo,
+                feature_names=geo_cols,
+                uniq_classes=uniq_geo,
+                fold_idx=fold_i - 1,
+                model_tag="xgb_geo",
+                models_dir=Path(models_dir),
+                train_wells=tr_wells,
+                val_wells=va_wells,
+                random_state=random_state + fold_i,
+                experiment_config=exp_cfg,
+                group_encoder=grp_enc,
+                preprocessing_params={
+                    "missing_value_policy": "native_nan",
+                    "rolling_gap_threshold_m": float(exp_cfg["rolling_gap_threshold_m"]),
+                    "feature_grid_policy": "full_raw_well_before_label_filter",
+                },
+            )
+            saved_model_manifests.extend([str(raw_meta_p), str(geo_meta_p)])
+
         has_showcase = bool(showcase_mask[va_idx].any())
-        if has_showcase:
+        if has_showcase or (showcase_model is None and fold_i == 1):
             showcase_model = clf_geo
             showcase_uniq = uniq_geo
             showcase_val_idx = va_idx.copy()
+            showcase_fold_num = fold_i - 1
             showcase_X_val_geo = X_va_geo.copy()
             showcase_group_map = grp_enc.inverse_map()
 
@@ -778,9 +1419,46 @@ def run_full_phase3_pipeline(
         bench_rows.append({"model": name, **evaluate_predictions(y_all, oof, penalty_matrix_np)})
     benchmark_df = pd.DataFrame(bench_rows)
 
-    print("[4/5] Computing confusion matrix, penalty error pairs, and TreeSHAP ...")
+    # Persist and validate full OOF predictions for ALL models
     true_idx_all = np.array([CODE_TO_IDX[int(c)] for c in y_all], dtype=np.int32)
+    raw_idx_all = np.array([CODE_TO_IDX[int(c)] for c in oof_xgb_raw], dtype=np.int32)
     pred_idx_all = np.array([CODE_TO_IDX[int(c)] for c in oof_xgb_geo], dtype=np.int32)
+    oof_df = pd.DataFrame(
+        {
+            "SAMPLE_ID": feat_df["SAMPLE_ID"].to_numpy(dtype=str),
+            "WELL": feat_df["WELL_STR"].to_numpy(dtype=str),
+            "DEPTH_MD": feat_df["DEPTH_MD"].to_numpy(dtype=np.float32),
+            "GROUP": feat_df["GROUP"].to_numpy(dtype=str),
+            "FOLD": oof_fold.astype(np.int32),
+            "TRUE_CODE": y_all.astype(np.int32),
+            "PRED_LR": oof_lr.astype(np.int32),
+            "PRED_RF": oof_rf.astype(np.int32),
+            "PRED_XGB_RAW": oof_xgb_raw.astype(np.int32),
+            "PRED_XGB_GEO": oof_xgb_geo.astype(np.int32),
+            "PENALTY_RAW": penalty_matrix_np[true_idx_all, raw_idx_all].astype(np.float64),
+            "PENALTY_GEO": penalty_matrix_np[true_idx_all, pred_idx_all].astype(np.float64),
+        }
+    )
+    validate_oof_predictions(oof_df, feat_df["SAMPLE_ID"], penalty_matrix_np, benchmark_df)
+
+    per_well_df = compute_per_well_metrics(oof_df, penalty_matrix_np)
+    per_lith_df = compute_per_lithology_metrics(oof_df, penalty_matrix_np)
+    per_group_df = compute_per_group_metrics(oof_df, penalty_matrix_np)
+
+    if oof_path is not None:
+        Path(oof_path).parent.mkdir(parents=True, exist_ok=True)
+        oof_df.to_parquet(oof_path, index=False)
+    if per_well_path is not None:
+        Path(per_well_path).parent.mkdir(parents=True, exist_ok=True)
+        per_well_df.to_csv(per_well_path, index=False, encoding="utf-8-sig")
+    if per_lith_path is not None:
+        Path(per_lith_path).parent.mkdir(parents=True, exist_ok=True)
+        per_lith_df.to_csv(per_lith_path, index=False, encoding="utf-8-sig")
+    if per_group_path is not None:
+        Path(per_group_path).parent.mkdir(parents=True, exist_ok=True)
+        per_group_df.to_csv(per_group_path, index=False, encoding="utf-8-sig")
+
+    print("[4/5] Computing confusion matrix, penalty error pairs, and single-fold stratified TreeSHAP ...")
     cm = confusion_matrix(true_idx_all, pred_idx_all, labels=list(range(len(SCORING_CODE_ORDER))))
 
     total_penalties = cm * penalty_matrix_np
@@ -809,7 +1487,7 @@ def run_full_phase3_pipeline(
         .reset_index(drop=True)
     )
 
-    # Stratified subsample of up to 2,500 blind validation rows for exact TreeSHAP
+    # Single validation-fold stratified subsample TreeSHAP (NOT full-dataset natural distribution!)
     val_y = y_all[showcase_val_idx]
     shap_pos_list = []
     per_cls_cap = 280
@@ -829,50 +1507,76 @@ def run_full_phase3_pipeline(
         uniq_classes=showcase_uniq,
         feature_names=geo_cols,
     )
-    print(f"  SHAP backend: {shap_backend} ({len(shap_val_pos)} blind rows)")
+    shap_scope_meta = {
+        "fold_containing_showcase_well": int(showcase_fold_num),
+        "n_samples": int(len(shap_val_pos)),
+        "per_class_cap": int(per_cls_cap),
+        "is_full_5fold_natural_distribution": False,
+        "scope_note": (
+            f"当前 SHAP 仅基于包含示范井 {showcase_well} 的第 {showcase_fold_num} 折验证集分层抽样"
+            f"（每类最多 {per_cls_cap} 点，合计 {len(shap_val_pos)} 点），"
+            "不得表述为全部 118 口井自然分布的全局解释结果。"
+        ),
+    }
+    print(f"  SHAP backend: {shap_backend} ({len(shap_val_pos)} stratified rows in fold {showcase_fold_num})")
 
-    print(f"[5/5] Building blind audit DataFrame for showcase well {showcase_well} ...")
-    w_mask = showcase_mask
-    w_sub = feat_df.loc[w_mask, ["WELL_STR", "DEPTH_MD", "GROUP", "GR", "RHOB", "NPHI", "DTC", "PEF", "CALI", "BS", "LITHOLOGY_CODE"]].copy()
-    w_sub = w_sub.rename(columns={"WELL_STR": "WELL"})
-    w_sub["PRED_CODE_RAW"] = oof_xgb_raw[w_mask]
-    w_sub["PRED_CODE_GEO"] = oof_xgb_geo[w_mask]
-    w_true_idx = np.array([CODE_TO_IDX[int(c)] for c in w_sub["LITHOLOGY_CODE"]], dtype=np.int32)
-    w_pred_idx = np.array([CODE_TO_IDX[int(c)] for c in w_sub["PRED_CODE_GEO"]], dtype=np.int32)
-    w_sub["PENALTY_COST"] = penalty_matrix_np[w_true_idx, w_pred_idx]
-    w_sub = w_sub.sort_values("DEPTH_MD").reset_index(drop=True)
-    # Add label-free petrophysical candidate-reservoir cutoff flags
-    w_sub = evaluate_well_petrophysics(
-        w_sub,
-        vsh_cutoff=DEFAULT_VSH_CUTOFF,
-        phi_cutoff=DEFAULT_PHI_CUTOFF,
-        use_label_shale_baseline=False,
-    )
+    print(f"[5/5] Linking blind audit DataFrame for {showcase_well} via SAMPLE_ID (full-well petrophysics preserved) ...")
+    # Join OOF predictions directly with the ALREADY-COMPUTED full-well petrophysics via SAMPLE_ID.
+    # NEVER re-call evaluate_well_petrophysics() on a label-filtered subset!
+    carry_join_cols = [
+        "SAMPLE_ID", "DEPTH_MD", "GR", "RHOB", "NPHI", "DTC", "PEF", "CALI", "BS",
+        *QC_FLAG_COLS, *PETRO_CARRY_COLS,
+    ]
+    w_oof = oof_df[oof_df["WELL"] == showcase_well][[
+        "SAMPLE_ID", "WELL", "GROUP", "FOLD", "TRUE_CODE", "PRED_LR", "PRED_RF",
+        "PRED_XGB_RAW", "PRED_XGB_GEO", "PENALTY_RAW", "PENALTY_GEO",
+    ]].copy()
+    w_sub = w_oof.merge(feat_df[carry_join_cols], on="SAMPLE_ID", how="left", validate="one_to_one")
+    w_sub["LITHOLOGY_CODE"] = w_sub["TRUE_CODE"]
+    w_sub["PRED_CODE_RAW"] = w_sub["PRED_XGB_RAW"]
+    w_sub["PRED_CODE_GEO"] = w_sub["PRED_XGB_GEO"]
+    w_sub["PENALTY_COST"] = w_sub["PENALTY_GEO"]
+    w_sub = w_sub.sort_values("DEPTH_MD", kind="mergesort").reset_index(drop=True)
 
     results = {
-        "version": "v2.0",
-        "experiment_config": EXPERIMENT_CONFIG,
+        "version": str(exp_cfg.get("version", "v2.1")),
+        "pipeline_signature": expected_sig,
+        "data_fingerprint": data_fp,
+        "split_fingerprint": split_fp,
+        "experiment_config": exp_cfg,
         "well_splits_df": well_splits_df,
         "benchmark_df": benchmark_df,
         "leakage_df": leakage_df,
+        "per_well_metrics_df": per_well_df,
+        "per_lithology_metrics_df": per_lith_df,
+        "per_group_metrics_df": per_group_df,
         "conf_matrix": cm,
         "error_pairs_df": error_pairs_df,
         "shap_global_df": shap_global_df,
         "shap_sand_df": shap_sand_df,
         "shap_lime_df": shap_lime_df,
         "shap_backend": shap_backend,
+        "shap_scope_meta": shap_scope_meta,
         "blind_15_9_14_df": w_sub,
         "raw_cols": raw_cols,
         "geo_cols": geo_cols,
         "group_code_map": showcase_group_map,
         "group_meta": group_meta,
+        "saved_model_manifests": saved_model_manifests,
+        "artifact_paths": {
+            "oof_path": str(oof_path) if oof_path is not None else None,
+            "per_well_path": str(per_well_path) if per_well_path is not None else None,
+            "per_lith_path": str(per_lith_path) if per_lith_path is not None else None,
+            "per_group_path": str(per_group_path) if per_group_path is not None else None,
+            "models_dir": str(models_dir) if (save_models and models_dir is not None) else None,
+        },
         "total_samples": int(len(y_all)),
         "total_wells": int(feat_df["WELL_STR"].nunique()),
         "runtime_sec": round(time.time() - t_start, 1),
     }
 
-    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    with open(PHASE3_CACHE_PATH, "wb") as f:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(cache_path, "wb") as f:
         pickle.dump(results, f)
-    print(f"[DONE] Phase 3 V2.0 pipeline finished in {results['runtime_sec']}s and cached to {PHASE3_CACHE_PATH}")
+    print(f"[DONE] Phase 3 V2.1 pipeline finished in {results['runtime_sec']}s and cached to {cache_path}")
     return results

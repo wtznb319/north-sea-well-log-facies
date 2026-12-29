@@ -23,7 +23,7 @@
 
 岩相精确识别与储层非均质性表征是含油气盆地勘探评价和优质“甜点”预测的核心基础。针对传统经验截止值法在混合岩性剖面中易产生假阳性误判、以及现有测井人工智能研究中普遍存在同井随机划分数据泄露等问题，本文基于挪威北海 **FORCE 2020 公开测井数据集（118 口真实探井、1,431,383 条人工标定采样点）**，构建了“**测井质控（QC）→ 经典岩石物理评价 → 多井连井地层/砂体对比 → 防数据泄露机器学习识别 → TreeSHAP 可解释性与盲井误差审计**”的完整可复现研究流程。研究表明：
 
-1. **数据质控与类不均衡特征**：`GR`、`RDEP`、`RHOB`、`NPHI`、`DTC`、`CALI` 井覆盖率达 100%，但 `PEF` 存在 **4.17%（36,857 点）大于 15 b/e** 的异常高值（最高达 383.13），系重晶石加重钻井液污染所致；全区岩相极度不均衡，泥页岩占比 **61.3%**，结晶基底仅见于 1 口井（0.01%）。
+1. **数据质控与类不均衡特征**：`GR`、`RDEP`、`RHOB`、`NPHI`、`DTC`、`CALI` 井覆盖率达 100%，但 `PEF` 存在 **4.17%（36,857 点）大于 15 b/e** 的异常高值（最高达 383.13），**可能受到井眼环境或钻井液（如潜在重晶石加重泥浆体系）影响**，具体成因尚需结合钻井液记录与完井资料进一步验证；全区岩相极度不均衡，泥页岩占比 **61.3%**，结晶基底仅见于 1 口井（0.01%）。
 2. **Block 15/9 储层非均质性与传统方法局限（V1.0 历史基线）**：沿 31.1 km 五井连井剖面（`15/9-14 → 15/9-17`），古新世 `ROGALAND GP.`（Heimdal 海底扇）纯砂岩累计测深井段长度（MD，V1 固定步长估算，非地层真厚度 TST）由 `104.7 m` 变化至 `15/9-15` 的 **`0 m`** 后再次发育；中侏罗统 `VESTLAND GP.` 在 `15/9-15` 受不整合剥蚀缺失，且 `VIKING GP.` 现今测深埋深向北东抬升约 **464 m**。传统候选储层物性截止值（`Vsh ≤ 0.40` 且 `φe ≥ 0.10`）若误作纯砂岩代理指标，在示范井 `15/9-14` 深部段（2350–3576 m）召回率虽达 90.1%，但精确率仅 **34.2%**，圈定 `5,042` 点中有 **`1,106` 点（占预测阳性 21.94%）** 为 `SHETLAND GP.` 低伽马真实非砂岩（灰岩 `862`、白垩岩 `160`、泥灰岩 `84`，纯碳酸盐岩 `1,022` 点）。
 3. **防泄露盲井建模与地质误差剖析（V1.0 历史基线，待 V2.0 受控重跑验证）**：同井随机 5 折交叉验证相比严格按井分组盲测（`StratifiedGroupKFold`）制造了 **Accuracy +11.8 个百分点、Macro-F1 +32.0 个百分点** 的虚高幻觉。引入中子-密度交会值、深中电阻率差、井内归一化伽马及按井分组滑动窗口上下文特征（实际 **28 维**）后，V1 中 XGBoost 在全量 118 口井 5 折盲测中 Macro-F1 由 **37.5%** 变为 **47.7%（+10.2 个百分点，因树数量 `160` vs `200` 不一致，待 V2.0 受控重跑验证）**，FORCE 官方平均惩罚代价由 **0.683** 降至 **0.618（相对 -9.5%，待重新验证）**。在完全留出的 `15/9-14` V1 盲井测试中，纯砂岩识别精确率为 **73.8%（F1 79.3%）**，`SHETLAND GP.` 真实非砂岩误判为 **0 点（占预测阳性 0.00%）**。TreeSHAP 显示模型判别砂岩与灰岩的重要特征符合岩石物理响应规律；剩余总惩罚代价的 **51.8%** 集中于 `砂泥互层 ↔ 泥页岩` 与 `砂岩 → 泥页岩` 等薄互层过渡误判。
 
@@ -35,7 +35,7 @@
 
 *Abstract Note (V2.0 Audit Status)*: Quantitative metrics below reflect the preserved **V1.0 baseline** (Git tag `v1.0`) pending controlled V2.0 re-execution; no new V2 metrics have been fabricated. Specifically, the V1 ablation comparing Raw-log XGBoost (`n_estimators=160`) vs. Geo-context XGBoost (`n_estimators=200`, actual feature count **28**, not 27) is marked *pending re-verification*. The cutoff (`Vsh ≤ 0.40, φe ≥ 0.10`) is explicitly reframed as a *candidate-reservoir petrophysical screening rule* audited as a sandstone proxy, and all interval lengths are cumulative **measured-depth (MD)** lengths (not true stratigraphic thickness).
 
-Accurate lithofacies identification and reservoir heterogeneity characterization underpin hydrocarbon exploration and sweet-spot prediction. Addressing two common pitfalls—false-positive carbonate flags in deterministic clastic cutoffs and intra-well data leakage in random train/test splits—we establish an end-to-end, reproducible workflow on the public **FORCE 2020 Norwegian North Sea dataset (118 wells, 1,431,383 hand-crafted labeled depth samples)** for **offline full-well interpretation**. Quality control identifies **36,857 PEF readings (4.17%) exceeding 15 b/e** (max 383.13) due to barite-weighted drilling mud, alongside extreme class imbalance (Shale 61.3% vs. Basement 0.01% in a single well). Across a 31.1 km five-well correlation transect in Block 15/9, the Paleocene Heimdal submarine fan (`ROGALAND GP.`) decreases laterally from 104.7 m cumulative MD sandstone length to **0 m at well `15/9-15`**, while the Middle Jurassic `VESTLAND GP.` is eroded beneath an unconformity and `VIKING GP.` rises in present-day MD by **~464 m** toward the northeast. On `15/9-14`, deterministic candidate-reservoir cutoffs (`Vsh ≤ 0.40, φe ≥ 0.10`) used as a pure-sandstone proxy yield **34.2% precision** (5,042 flagged points), with **1,106 true non-sandstone misclassifications (21.94% of predicted positives)** inside `SHETLAND GP.` (862 limestone, 160 chalk, 84 marl; 1,022 pure carbonates). V1 controlled leakage experiments show that naive random 5-fold splitting inflates **Accuracy by +11.8 percentage points** and **Macro-F1 by +32.0 percentage points** relative to strict well-grouped blind validation (`StratifiedGroupKFold`). Engineering 18 petrophysical and vertical-context features (28 total) yielded V1 blind XGBoost **Macro-F1 47.7% vs. 37.5%** and FORCE penalty cost **0.618 vs. 0.683** (*pending controlled V2.0 re-run with unified hyperparameters and gap-safe rolling windows*). On V1 blind well `15/9-14`, sandstone precision reached **73.8% (F1 79.3%)** with **0 true non-sandstone false positives in `SHETLAND GP.`** Exact TreeSHAP highlights physically consistent sandstone (`ND_CROSSOVER`, `GR`) and limestone (`DTC`, `DTC_roll11_std`) drivers, while **51.8%** of total penalty cost arises from gradational sand/shale transition beds.
+Accurate lithofacies identification and reservoir heterogeneity characterization underpin hydrocarbon exploration and sweet-spot prediction. Addressing two common pitfalls—false-positive carbonate flags in deterministic clastic cutoffs and intra-well data leakage in random train/test splits—we establish an end-to-end, reproducible workflow on the public **FORCE 2020 Norwegian North Sea dataset (118 wells, 1,431,383 hand-crafted labeled depth samples)** for **offline full-well interpretation**. Quality control identifies **36,857 PEF readings (4.17%) exceeding 15 b/e** (max 383.13), **potentially affected by borehole environment or drilling mud** (exact cause requires mud-log verification), alongside extreme class imbalance (Shale 61.3% vs. Basement 0.01% in a single well). Across a 31.1 km five-well correlation transect in Block 15/9, the Paleocene Heimdal submarine fan (`ROGALAND GP.`) decreases laterally from 104.7 m cumulative MD sandstone length to **0 m at well `15/9-15`**, while the Middle Jurassic `VESTLAND GP.` is eroded beneath an unconformity and `VIKING GP.` rises in present-day MD by **~464 m** toward the northeast. On `15/9-14`, deterministic candidate-reservoir cutoffs (`Vsh ≤ 0.40, φe ≥ 0.10`) used as a pure-sandstone proxy yield **34.2% precision** (5,042 flagged points), with **1,106 true non-sandstone misclassifications (21.94% of predicted positives)** inside `SHETLAND GP.` (862 limestone, 160 chalk, 84 marl; 1,022 pure carbonates). V1 controlled leakage experiments show that naive random 5-fold splitting inflates **Accuracy by +11.8 percentage points** and **Macro-F1 by +32.0 percentage points** relative to strict well-grouped blind validation (`StratifiedGroupKFold`). Engineering 18 petrophysical and vertical-context features (28 total) yielded V1 blind XGBoost **Macro-F1 47.7% vs. 37.5%** and FORCE penalty cost **0.618 vs. 0.683** (*pending controlled V2.0 re-run with unified hyperparameters and gap-safe rolling windows*). On V1 blind well `15/9-14`, sandstone precision reached **73.8% (F1 79.3%)** with **0 true non-sandstone false positives in `SHETLAND GP.`** Exact TreeSHAP on a **single validation-fold stratified subsample** (not full 118-well natural-distribution global SHAP) highlights sandstone (`ND_CROSSOVER`, `GR`) and limestone (`DTC`, `DTC_roll11_std`) drivers, while **51.8%** of total penalty cost arises from gradational sand/shale transition beds.
 
 **Keywords**: Norwegian North Sea; Well-log lithofacies; Petrophysics; Stratigraphic correlation; Leakage-free validation; XGBoost; TreeSHAP
 
@@ -47,7 +47,7 @@ Accurate lithofacies identification and reservoir heterogeneity characterization
 
 近年来，以随机森林、梯度提升树（XGBoost/LightGBM）和深度学习为代表的数据驱动方法被广泛引入测井岩相识别领域。然而，在实际科研与工程应用中仍普遍存在三类突出问题：
 
-1. **忽略测井工程质控与泥浆环境干扰**：直接将未清洗的重晶石加重泥浆 `PEF` 尖峰或井径严重扩径段输入模型，易引发伪相关；
+1. **忽略测井工程质控与环境干扰**：直接将未清洗的异常高值 `PEF` 尖峰或井径严重扩径段输入模型，易引发伪相关；
 2. **验证策略存在严重同井数据泄露**：常规测井采样步长仅为 `0.152 m`（0.5 ft），若采用 `train_test_split` 随机打乱采样点划分训练集与测试集，相邻深度点的强自相关性将导致准确率严重虚高，无法反映未知探井的真实泛化能力；
 3. **重指标轻机理，缺乏地质误差闭环**：只追求单一整体准确率（Accuracy），忽视泥页岩占绝对多数造成的类别不均衡以及误判不同岩性对储层评价的差异化代价，更缺少与传统岩石物理评价和典型误判层段的对比解剖。
 
@@ -80,7 +80,7 @@ Accurate lithofacies identification and reservoir heterogeneity characterization
 
 质控分析揭示两项关键特征：
 
-- **重晶石钻井液导致的 `PEF` 伪影**：886,447 个有效 `PEF` 采样点中，有 **36,857 点（4.17%）大于 15 b/e**（99 分位数达 `37.73`，最大值高达 `383.13`），主要源自钻井使用**含重晶石（Barite，Ba 原子序数高）加重泥浆**对光电吸收测井产生的严重失真，后续岩石物理交会图与机器学习建模均预先将其置为缺失值清洗。
+- **异常高值 `PEF` 伪影**：886,447 个有效 `PEF` 采样点中，有 **36,857 点（4.17%）大于 15 b/e**（99 分位数达 `37.73`，最大值高达 `383.13`），**可能受到井眼环境或钻井液（如潜在重晶石加重泥浆体系）影响，具体成因尚需结合钻井液记录与完井资料进一步验证**；后续岩石物理交会图与机器学习建模均预先将其置为缺失值清洗。
 - **极端岩相类不均衡**：12 类岩相中，**泥页岩（Shale）占 61.27%（877,043 点）**、砂岩占 14.51%（207,704 点）、砂泥互层占 12.63%（180,820 点）、灰岩占 4.86%（69,498 点）、泥灰岩占 2.87%（41,038 点）；其余罕见岩相如石盐（1.03%，仅 4 口井）、白垩岩（0.98%，15 口井）、煤层（0.33%）、白云岩（0.17%）、硬石膏（0.13%）与结晶基底（**0.01%，141 点，仅 1 口井**）样本极少。这决定了后续建模必须采用 **Macro-F1 与 FORCE 2020 官方非对称惩罚矩阵**进行评价。
 
 ### 2.3 典型单井特征与经典交会图响应
@@ -179,16 +179,18 @@ Accurate lithofacies identification and reservoir heterogeneity characterization
 
 其核心地质与测井物理成因在于：**常规测井仪器（如中子、密度、声波）垂向探测分辨率有限（约 0.5–1.0 m），在薄互层砂泥过渡带存在显著“围岩平均效应”**，同时人工岩性划分在砂泥互层边界本身具有一定过渡主观性。
 
-### 4.4 TreeSHAP 可解释性验证与 `15/9-14` 盲井正面对比
+### 4.4 TreeSHAP 可解释性分析（范围声明）与 `15/9-14` 盲井对比
 
 ![盲井 XGBoost 模型 TreeSHAP 岩石物理可解释性分析](../figures/09_shap_feature_importance.png)
 
-精确 TreeSHAP 剖析（图 9）证明模型未依赖虚假噪声，而是真正捕获了经典岩石物理规律：
+> **解释范围限制声明（V2.1）**：图 9 的 TreeSHAP 计算仅基于包含示范井 `15/9-14` 的**单个验证折**并采用**分层抽样（每类最多 280 点、合计 2,500 点）**。在完成全量五折自然分布 SHAP 前，**不得将其表述为全部 118 口井自然分布的全局解释结果**。
 
-- **砂岩判别核心驱动因子**：`GROUP_CODE`、**`ND_CROSSOVER`（中子-密度交会）**、`CALI`（渗透砂岩泥饼/井径响应）、`GR_roll51_mean`、`GR`；
-- **灰岩判别核心驱动因子**：`GROUP_CODE`、`Z_LOC`、**`DTC_roll11_std`（致密碳酸盐岩声波平稳度特征）**、`GR_NORM`、**`DTC`（快声波时差）**。
+该单验证折分层抽样剖析（图 9，V1 缓存）提示以下局部特征贡献：
 
-*(严谨说明：全局 Top 1 为 `GROUP_CODE` 亦部分源于石盐、硬石膏、凝灰岩等特殊岩相高度受控于特定地层群年代分布；若将模型迁移至缺少地层分层的新区预探井，应同步评估去除 `GROUP_CODE` 后的无先验基线性能。)*
+- **砂岩判别重要特征**：`GROUP_CODE`、**`ND_CROSSOVER`（中子-密度交会）**、`CALI`（渗透砂岩泥饼/井径响应）、`GR_roll51_mean`、`GR`；
+- **灰岩判别重要特征**：`GROUP_CODE`、`Z_LOC`、**`DTC_roll11_std`（致密碳酸盐岩声波平稳度特征）**、`GR_NORM`、**`DTC`（快声波时差）**。
+
+*(严谨说明：该抽样中排名靠前的 `GROUP_CODE` 亦可能源于石盐、硬石膏、凝灰岩等特殊岩相高度受控于特定地层群年代分布；若将模型迁移至缺少地层分层的新区预探井，应同步评估去除 `GROUP_CODE` 后的无先验基线性能。)*
 
 ![示范井 15/9-14 盲井诊断审计](../figures/10_blind_well_15_9_14_error_audit.png)
 
@@ -215,14 +217,14 @@ V1.0 历史基线中，盲井 XGBoost 在几乎保持砂岩召回率的同时，
 
 ### 5.2 向中国典型含油气盆地的迁移价值
 
-本套开源工程流程可直接迁移至我国东部断陷盆地与中西部叠合盆地（如**渤海湾盆地济阳坳陷砂砾岩/页岩油、鄂尔多斯盆地致密砂岩气、准噶尔盆地风城组/芦草沟组页岩油**）的测井评价中：在数据层面只需将 `.las` 输入替换为对应区块脱敏常规曲线，即可快速完成质控（识别重晶石泥浆及扩径段）、岩心-测井孔渗标定、连井相带对比与防泄露智能岩相识别；针对我国陆相湖盆**岩相变化更快、薄互层更发育**的特点，后续研究可进一步结合 **1D-CNN/BiLSTM 序列网络**及**井震联合储层预测**提升识别精度。
+本套开源工程流程可直接迁移至我国东部断陷盆地与中西部叠合盆地（如**渤海湾盆地济阳坳陷砂砾岩/页岩油、鄂尔多斯盆地致密砂岩气、准噶尔盆地风城组/芦草沟组页岩油**）的测井评价中：在数据层面只需将 `.las` 输入替换为对应区块脱敏常规曲线，即可快速完成质控（识别异常 `PEF` 及扩径段）、岩心-测井孔渗标定、连井相带对比与防泄露智能岩相识别；针对我国陆相湖盆**岩相变化更快、薄互层更发育**的特点，后续研究可进一步结合 **1D-CNN/BiLSTM 序列网络**及**井震联合储层预测**提升识别精度。
 
 ---
 
 ## 6. 结论
 
 1. 建立了面向挪威北海 FORCE 2020 全量 118 口井（1,431,383 点）的标准化开源研究框架，涵盖数据质控、岩石物理评价、五井连井对比、防泄露盲井建模、精确 TreeSHAP 与交互式展示工作台（`app.py`）。
-2. 揭示了重晶石钻井液造成的 `PEF > 15 b/e` 工程伪影（4.17%），并通过 Block 15/9 连井剖面刻画了古新世 Heimdal 海底扇侧向尖灭、Draupne 暗色泥岩连续覆盖及中侏罗统不整合剥蚀特征。
+2. 揭示了 `PEF > 15 b/e` 的异常高值现象（4.17%，可能受井眼环境或钻井液影响，成因待进一步资料验证），并通过 Block 15/9 连井剖面刻画了古新世 Heimdal 海底扇测深砂岩发育差异、Draupne 暗色泥岩连续覆盖及中侏罗统不整合缺失特征。
 3. *(V1.0 历史基线，待 V2.0 受控重跑验证)* 量化揭示了同井随机划分导致的 **Accuracy +11.8 个百分点、Macro-F1 +32.0 个百分点** 数据泄露幻觉；关于地质上下文特征工程的净提升幅度（V1 中为 Macro-F1 +10.2 个百分点、惩罚代价相对下降 9.5%），因超参数未统一（`160` vs `200` 棵树）及缺测滑窗/全局编码问题，待 V2.0 受控重跑后方可确认。
 4. *(V1.0 历史基线，待 V2.0 受控重跑验证)* 在 `15/9-14` V1 盲井缓存上，纯砂岩分类 F1 为 **79.3%**（vs 物性截止值作代理指标审计的 **49.6%**），`SHETLAND GP.` 真实非砂岩误判为 **0 点**（vs V1 截止值代理 `1,106` 点：灰岩 `862` + 白垩岩 `160` + 泥灰岩 `84`）。
 

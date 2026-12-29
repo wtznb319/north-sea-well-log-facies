@@ -4,6 +4,28 @@
 
 ---
 
+## [v2.1-pretrain-patch] - 2026-12-29（正式训练前补丁整改）
+
+> **边界说明**：本轮未启动 118 口井全量训练，也未开展大规模消融实验；重点消除完整井 vs 标注子集基线不一致、补齐全量 OOF 与模型包持久化、增加缓存签名校验并收紧 SHAP/PEF 表述。完整报告见 [docs/v2_1_patch_report.md](docs/v2_1_patch_report.md)。
+
+### 新增（Added）
+- `src/data_loader.py`：新增 `attach_sample_id()`，在 `load_single_well()` 排序前记录 `LAS_ROW_IDX` 并生成全局唯一可追溯 `SAMPLE_ID`（格式 `<WELL>::<LAS_ROW_IDX:06d>`）。
+- `src/modeling.py`：新增 `build_single_well_full_features()`、`build_supervised_feature_table_from_las()`（逐口处理原始 `.las` 控制内存）、`validate_oof_predictions()`、`compute_per_well_metrics()`、`compute_per_lithology_metrics()`、`compute_per_group_metrics()`、`save_fold_xgb_bundle()`、`load_fold_xgb_bundle()`、`predict_with_fold_bundle()`、`compute_data_fingerprint()` 与 `compute_pipeline_signature()`。
+- `src/config.py`：集中 V2.1 输出路径（`supervised_features_v2.parquet`、`oof_predictions_v2.parquet`、`per_well/per_lithology/per_group_metrics_v2.csv`、`models_v2/`、`block_15_9_reservoir_summary_v2.csv`），并新增 `resolve_project_artifacts()` 统一管理 V1/V2 版本选择与混用警示。
+- `requirements.txt`：显式新增 `pyarrow>=15.0`。
+- `tests/test_v2_1_integration.py`：新增 6 项端到端集成测试（含真实 `15/9-14` 一致性核验、去标签不变性、连续无标签有效测井行参与滑窗、OOF Parquet 校验、小规模多井端到端模型保存/重载/缓存失效及 V1/V2 版本路由），全套 `15` 项测试全部通过。
+- `docs/v2_1_patch_report.md`：V2.1 正式训练前补丁报告。
+
+### 修复（Fixed）
+- **物性基线与滑窗输入范围不一致**：统一改为“完整原始 `.las` → 数据质控 → 全井无标签物性计算 → 全井非监督特征工程（无标签但有效测井行参与统计与滑窗）→ 保留唯一 `SAMPLE_ID` → 筛选有效标签 → 监督训练 → 按 `SAMPLE_ID` 关联全井物性评价”；`blind_15_9_14_df` 不再对有标签子集二次调用 `evaluate_well_petrophysics()`。
+- **缓存失效缺失**：`run_full_phase3_pipeline()` 增加 SHA-256 管线签名检查（超参数、特征列、数据指纹、划分指纹、版本），防止误用旧缓存。
+- **软件版本读取不统一**：`app.py` 改为通过 `resolve_project_artifacts()` 统一管理 `phase3_results` 与 `block_15_9_reservoir_summary` 版本（侧边栏支持 `auto / v2 / v1` 切换，禁止静默混用）。
+- **科学表述收紧**：
+  - SHAP 明确限定为“单验证折分层抽样局部解释（非全量 118 口井自然分布全局解释）”（同步更新 `src/modeling.py`、`src/plotting.py`、`app.py`、`notebooks/03`、`README.md`、`docs/research_report.md` 及本地 `docs/interview_defense_guide.md`）；
+  - `PEF > 15 b/e` 异常成因统一改为“可能受到井眼环境或钻井液（如潜在重晶石加重泥浆体系）影响，具体成因尚需结合钻井液记录与完井资料进一步验证”。
+
+---
+
 ## [v2.0-stage1] - 2026-12-29（科研严谨性整改第一阶段）
 
 > **边界说明**：本阶段仅完成研究设计审计、代码统计与防泄露修复、文档口径修正、自动化测试与审计报告；**未**新增神经网络/三维地质建模等功能，**未**重新运行全量 118 井 ML 训练，也**未**编造任何新的准确率、Macro-F1 或地质结论。完整审计报告见 [docs/v2_audit_report.md](docs/v2_audit_report.md)。

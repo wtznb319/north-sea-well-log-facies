@@ -24,12 +24,11 @@ from src.config import (
     DEFAULT_PHI_CUTOFF,
     DEFAULT_VSH_CUTOFF,
     FIGURES_DIR,
-    PHASE3_V1_CACHE_PATH,
-    PHASE3_V2_CACHE_PATH,
     PROCESSED_DIR,
     SANDSTONE_CODE,
     SHOWCASE_DEPTH_RANGE,
     SHOWCASE_WELL,
+    resolve_project_artifacts,
 )
 from src.data_loader import load_lithostratigraphy, load_single_well
 from src.evaluation import (
@@ -63,21 +62,22 @@ def _load_well_summary() -> pd.DataFrame | None:
 
 
 @st.cache_data(show_spinner=False)
-def _load_block15_summary() -> pd.DataFrame | None:
-    p = PROCESSED_DIR / "block_15_9_reservoir_summary.csv"
+def _load_csv_if_exists(path_str: str | None) -> pd.DataFrame | None:
+    if not path_str:
+        return None
+    p = Path(path_str)
     return pd.read_csv(p) if p.exists() else None
 
 
 @st.cache_data(show_spinner=False)
-def _load_phase3_results() -> tuple[dict | None, str]:
-    """Load V2.0 controlled cache when available; otherwise fall back to preserved V1.0 cache."""
-    if PHASE3_V2_CACHE_PATH.exists():
-        with open(PHASE3_V2_CACHE_PATH, "rb") as f:
-            return pickle.load(f), "v2.0"
-    if PHASE3_V1_CACHE_PATH.exists():
-        with open(PHASE3_V1_CACHE_PATH, "rb") as f:
-            return pickle.load(f), "v1.0"
-    return None, "none"
+def _load_pickle_if_exists(path_str: str | None) -> dict | None:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.exists():
+        return None
+    with open(p, "rb") as f:
+        return pickle.load(f)
 
 
 def _fmt_pct(val: float, digits: int = 1) -> str:
@@ -99,8 +99,37 @@ def main() -> None:
     st.caption(
         f"{cap_stats} | 测井质控 · 经典岩石物理 · 连井对比 · 防数据泄露盲井 XGBoost & TreeSHAP"
     )
+    with st.sidebar:
+        st.markdown("### 📦 数据版本选择（V1 / V2 统一路由）")
+        preferred_version = st.selectbox(
+            "产物版本模式",
+            options=["auto", "v2", "v1"],
+            format_func=lambda v: {
+                "auto": "自动（优先 V2，缺项逐项标注）",
+                "v2": "仅 V2（不回退至 V1）",
+                "v1": "仅 V1.0 历史基线",
+            }[v],
+            index=0,
+        )
+        artifacts = resolve_project_artifacts(PROCESSED_DIR, preferred_version=preferred_version)
+        st.markdown(f"- 总体状态：`{artifacts['overall_status']}`")
+        st.markdown(f"- Phase 3 缓存：`{artifacts['phase3_version']}`")
+        st.markdown(f"- Block 15/9 汇总：`{artifacts['block15_version']}`")
+        st.markdown(f"- 全量 OOF Parquet：`{artifacts['oof_version']}`")
+        if artifacts["overall_status"] == "v2_complete":
+            st.success(str(artifacts["status_message"]))
+        elif artifacts["overall_status"] in {"v2_partial", "v1_only"}:
+            st.warning(str(artifacts["status_message"]))
+        else:
+            st.error(str(artifacts["status_message"]))
+
+    p3 = _load_pickle_if_exists(str(artifacts["phase3_path"]) if artifacts["phase3_path"] else None)
+    p3_ver = str(artifacts["phase3_version"])
+    b15 = _load_csv_if_exists(str(artifacts["block15_path"]) if artifacts["block15_path"] else None)
+    b15_ver = str(artifacts["block15_version"])
+
     st.info(
-        "科研口径说明（V2.0）：本项目特征工程基于单井完整曲线统计与中心滑窗，属于**完整测井资料条件下的离线解释**，"
+        "科研口径说明（V2.1）：本项目特征工程基于单井完整曲线统计与中心滑窗，属于**完整测井资料条件下的离线解释**，"
         "不等同于随钻实时预测（LWD/MWD）；缺乏井斜与地层倾角数据时，所有纵向长度均为**累计测深井段长度（MD）**，"
         "并非地层真厚度（TST）。"
     )
@@ -215,26 +244,30 @@ def main() -> None:
     # ---------------- Tab 2: Block 15/9 Correlation ----------------
     with tab2:
         st.subheader("Block 15/9 五井连井地层与砂体对比（W → NE，31.1 km）")
+        if b15_ver == "v1.0":
+            st.warning(
+                "当前汇总表来自 **V1.0 历史基线**（`block_15_9_reservoir_summary.csv`，按固定步长 0.152 m/有效标注点估算）；"
+                "静态图 `05`、`06` 亦为 V1.0 历史图件（待 V2.1 正式重跑更新）。"
+            )
+        elif b15_ver == "v2":
+            st.success(
+                "当前汇总表来自 **V2 缺测感知 MD 积分缓存**（`block_15_9_reservoir_summary_v2.csv`）；"
+                "静态图 `05`、`06` 如未重绘仍属 V1 历史图件，请以汇总表版本为准。"
+            )
+        else:
+            st.info("当前所选版本模式下无 Block 15/9 汇总表缓存；下方静态图 `05`、`06` 为 V1.0 历史归档。")
         st.caption(
-            "注：以下展示的 V1.0 历史汇总表与图件按固定步长（0.152 m/有效标注点）估算；"
-            "V2.0 代码已升级为考虑缺测间隔与重复深度的累计测深（MD）井段长度积分，待重跑更新缓存。"
-            "缺乏可靠井斜与地层倾角数据时，不得将累计 MD 长度表述为地层真厚度（TST）。"
-        )
-        st.markdown(
-            "- **古新世 `ROGALAND GP.`（Heimdal 海底扇）**：V1 估算砂岩累计井段长度由 `104.7 m`（`15/9-14`）骤减至 `0.0 m`（`15/9-15`），向北东再次发育。\n"
-            "- **上侏罗统 `VIKING GP.`（Draupne 暗色泥岩）**：全区连续覆盖，现今测深埋深向北东构造抬升约 **464 m**。\n"
-            "- **中侏罗统 `VESTLAND GP.`**：`15/9-14` V1 估算砂岩累计长度 `185.3 m`，在 `15/9-15` 受不整合剥蚀缺失。"
+            "缺乏可靠井斜与地层倾角数据时，所有纵向长度均为累计测深井段长度（MD），不得表述为地层真厚度（TST）。"
         )
         p05 = FIGURES_DIR / "05_well_correlation_block_15_9.png"
         p06 = FIGURES_DIR / "06_block_15_9_heterogeneity.png"
         if p05.exists():
-            st.image(str(p05), caption="以 SHETLAND GP. Top 拉平的五井连井对比剖面", width="stretch")
+            st.image(str(p05), caption="以 SHETLAND GP. Top 拉平的五井连井对比剖面（V1.0 历史静态图）", width="stretch")
         if p06.exists():
-            st.image(str(p06), caption="Block 15/9 主力地层岩石物理与储层非均质性定量评价", width="stretch")
+            st.image(str(p06), caption="Block 15/9 主力地层岩石物理与储层非均质性定量评价（V1.0 历史静态图）", width="stretch")
 
-        b15 = _load_block15_summary()
         if b15 is not None:
-            st.markdown("#### 储层参数定量汇总表")
+            st.markdown(f"#### 储层参数定量汇总表（版本：{b15_ver}）")
             selected_groups = st.multiselect(
                 "筛选地层群",
                 options=sorted(b15["GROUP"].unique().tolist()),
@@ -244,27 +277,27 @@ def main() -> None:
 
     # ---------------- Tab 3: Blind-Well AI Benchmark & SHAP ----------------
     with tab3:
-        st.subheader("防数据泄露验证、全量盲测模型对比与精确 TreeSHAP")
-        p3, p3_ver = _load_phase3_results()
+        st.subheader("防数据泄露验证、全量盲测模型对比与单折分层 TreeSHAP")
         if p3 is None:
-            st.info("未检测到 Phase 3 模型缓存，以下直接展示已生成的 V1.0 历史成果图件。")
+            st.info(f"当前版本模式（`{preferred_version}`）未加载 Phase 3 模型缓存；下方静态图 `07–09` 属 V1.0 历史归档图件。")
         else:
             if p3_ver == "v1.0":
                 st.warning(
                     "当前加载的是 **V1.0 历史基线缓存**（`phase3_results.pkl`）：其中 XGBoost (Raw) 为 `n_estimators=160`，"
-                    "XGBoost (+Geo Context) 为 `n_estimators=200`，且存在滑窗跨越未标注缺测区间与全局地层编码风险。"
-                    "特征工程提升结论（如 Macro-F1 +10.2 个百分点）**待 V2.0 受控重跑验证**。"
+                    "XGBoost (+Geo Context) 为 `n_estimators=200`，且存在滑窗跨越未标注缺测区间、全局地层编码与提前删无标签行风险。"
+                    "特征工程提升结论（如 Macro-F1 +10.2 个百分点）**待 V2.1 受控重跑验证**。"
                 )
             else:
-                st.success("当前加载的是 **V2.0 受控重跑缓存**（`phase3_results_v2.pkl`）。")
-            leak = p3["leakage_df"]
-            naive, blind = leak.iloc[0], leak.iloc[1]
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("随机划分虚高 Accuracy", f"+{(naive['accuracy']-blind['accuracy'])*100:.1f} 个百分点")
-            c2.metric("随机划分虚高 Macro-F1", f"+{(naive['macro_f1']-blind['macro_f1'])*100:.1f} 个百分点")
-            best = p3["benchmark_df"].iloc[-1]
-            c3.metric("XGB-Geo 盲测 Macro-F1", f"{best['macro_f1']*100:.1f}%")
-            c4.metric("FORCE 平均惩罚代价 ↓", f"{best['mean_penalty']:.3f}")
+                st.success(f"当前加载的是 **V2 受控重跑缓存**（版本：{p3.get('version', 'v2')}）。")
+            leak = p3.get("leakage_df")
+            if leak is not None and len(leak) >= 2:
+                naive, blind = leak.iloc[0], leak.iloc[1]
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("随机划分虚高 Accuracy", f"+{(naive['accuracy']-blind['accuracy'])*100:.1f} 个百分点")
+                c2.metric("随机划分虚高 Macro-F1", f"+{(naive['macro_f1']-blind['macro_f1'])*100:.1f} 个百分点")
+                best = p3["benchmark_df"].iloc[-1]
+                c3.metric("XGB-Geo 盲测 Macro-F1", f"{best['macro_f1']*100:.1f}%")
+                c4.metric("FORCE 平均惩罚代价 ↓", f"{best['mean_penalty']:.3f}")
 
             st.markdown(f"#### 全量 {p3.get('total_wells', 'N/A')} 口井 5 折盲井模型对比表（版本：{p3_ver}）")
             bd = p3["benchmark_df"].copy()
@@ -274,10 +307,30 @@ def main() -> None:
             bd["mean_penalty"] = bd["mean_penalty"].round(4)
             st.dataframe(bd, width="stretch", hide_index=True)
 
+            shap_meta = p3.get("shap_scope_meta")
+            if shap_meta and not shap_meta.get("is_full_5fold_natural_distribution", False):
+                st.info(str(shap_meta.get("scope_note")))
+            else:
+                st.info(
+                    "SHAP 范围说明：当前静态图/V1 缓存仅基于包含 `15/9-14` 的**单个验证折分层抽样**（每类最多 280 点，合计 2,500 点），"
+                    "在五折自然分布 SHAP 完成前，**不得表述为全部 118 口井自然分布的全局解释**。"
+                )
+
+            # Show V2 breakdown CSV tables when available
+            for lbl, pkey in [
+                ("分井盲测指标表（per_well_metrics_v2.csv）", "per_well_path"),
+                ("分岩相盲测指标表（per_lithology_metrics_v2.csv）", "per_lith_path"),
+                ("分地层群盲测指标表（per_group_metrics_v2.csv）", "per_group_path"),
+            ]:
+                sub_df = _load_csv_if_exists(str(artifacts[pkey]) if artifacts[pkey] else None)
+                if sub_df is not None:
+                    with st.expander(lbl):
+                        st.dataframe(sub_df, width="stretch", hide_index=True)
+
         for img_name, cap in [
-            ("07_model_benchmark_and_leakage.png", "数据泄露警示对照与 4 模型盲井基准"),
-            ("08_confusion_and_penalty_matrix.png", "归一化混淆矩阵与 Top 10 惩罚代价误差对"),
-            ("09_shap_feature_importance.png", "XGBoost 精确 TreeSHAP 岩石物理可解释性分析"),
+            ("07_model_benchmark_and_leakage.png", "数据泄露警示对照与 4 模型盲井基准（V1.0 历史静态图）"),
+            ("08_confusion_and_penalty_matrix.png", "归一化混淆矩阵与 Top 10 惩罚代价误差对（V1.0 历史静态图）"),
+            ("09_shap_feature_importance.png", "单验证折分层抽样 TreeSHAP 特征贡献（非全区自然分布全局，V1.0 历史静态图）"),
         ]:
             fp = FIGURES_DIR / img_name
             if fp.exists():
@@ -290,17 +343,17 @@ def main() -> None:
     # ---------------- Tab 4: Blind Well Showcase Audit ----------------
     with tab4:
         st.subheader(f"示范井 {SHOWCASE_WELL} 盲井诊断与传统截止值代理审计对比")
-        p3, p3_ver = _load_phase3_results()
         if p3 is None:
-            st.info("未检测到 Phase 3 模型缓存，直接展示高清 V1.0 历史盲井诊断成图。")
+            st.info(f"当前版本模式（`{preferred_version}`）未加载 Phase 3 模型缓存；下方展示 V1.0 历史静态成图。")
             p10 = FIGURES_DIR / "10_blind_well_15_9_14_error_audit.png"
             if p10.exists():
                 st.image(str(p10), width="stretch")
         else:
             if p3_ver == "v1.0":
                 st.warning(
-                    "以下预测结果来自 **V1.0 历史基线缓存**（待 V2.0 受控实验重跑更新）；"
-                    "但假阳性分解表已按 **V2.0 统一审计函数**（`src/evaluation.py`）严格核实真实非砂岩标签。"
+                    "以下预测结果来自 **V1.0 历史基线缓存**（待 V2.1 受控实验重跑更新；"
+                    "且 V1 中 `15/9-14` 截止值基于有标签子集估算得到 5,042 点，而完整井基线为 5,117 点）；"
+                    "假阳性分解表已按 **V2.1 统一审计函数**（`src/evaluation.py`）严格核实真实非砂岩标签。"
                 )
             w14 = p3["blind_15_9_14_df"]
             w_min = int(SHOWCASE_DEPTH_RANGE[0])
