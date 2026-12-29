@@ -1,0 +1,23 @@
+[project]
+name = "north-sea-well-log-facies"
+version = "0.1.0"
+description = "Well-log quality control, petrophysical evaluation, and ML lithofacies prediction on the FORCE 2020 Norwegian Sea dataset (基于挪威北海真实测井数据的岩相智能识别与储层精细评价)."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.26,<3",
+    "pandas>=2.2",
+    "scipy>=1.13",
+    "matplotlib>=3.9",
+    "seaborn>=0.13",
+    "lasio>=0.31",
+    "openpyxl>=3.1",
+    "scikit-learn>=1.5",
+    "xgboost>=2.1",
+    "shap>=0.46",
+    "jupyterlab>=4.2",
+    "ipykernel>=6.29",
+    "requests>=2.32",
+    "tqdm>=4.66",
+]
