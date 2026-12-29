@@ -27,11 +27,9 @@
 | **阶段 1：数据质控与成图** | 读取真实 `.las` 文件，统计曲线缺失与岩相分布，绘制单井综合测井柱状图与交会图 | [x] 已完成 |
 | **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [x] 已完成 |
 | **阶段 3：智能岩相识别与误差分析** | 按井交叉验证（GroupKFold），训练 RF/XGBoost，基于 SHAP 与地质原理解析误判 | [x] 已完成 |
-| **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告、整理复试 PPT 提纲/高频问答及 Streamlit 交互 Demo | [x] 已完成 |
+| **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告并构建 Streamlit 纯 Python 交互工作台 | [x] 已完成 |
 
-> - 完整类期刊格式研究报告：[docs/research_report.md](docs/research_report.md)  
-> - 考研复试 PPT 蓝图、导师高频 12 问、简历 STAR 与套磁模板：[docs/interview_defense_guide.md](docs/interview_defense_guide.md)  
-> - 详细分阶段学习与科研路线：[docs/roadmap.md](docs/roadmap.md)
+> 完整类期刊格式研究报告：[docs/research_report.md](docs/research_report.md)
 
 ---
 
@@ -127,9 +125,7 @@ north-sea-well-log-facies/
 │   ├── 09_shap_feature_importance.png
 │   └── 10_blind_well_15_9_14_error_audit.png
 └── docs/
-    ├── roadmap.md                 # 分阶段科研与 Python 学习路线
-    ├── research_report.md         # 类核心期刊格式完整研究报告（中英文摘要）
-    └── interview_defense_guide.md # 考研复试 PPT 提纲、12 问问答、简历与套磁模板
+    └── research_report.md         # 类核心期刊格式完整研究报告（中英文摘要）
 ```
 
 ---

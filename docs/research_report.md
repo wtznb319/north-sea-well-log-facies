@@ -4,7 +4,7 @@
 
 ---
 
-**作者**：wtznb319（资源勘查工程 / 油气方向本科科研作品集）  
+**作者**：wtznb319（资源勘查工程 · 油气勘探方向）  
 **数据来源**：FORCE 2020 挪威北海公开测井数据集（DOI: `10.5281/zenodo.4351156`）  
 **开源仓库**：`north-sea-well-log-facies`（Python 3.12 · MIT License）
 

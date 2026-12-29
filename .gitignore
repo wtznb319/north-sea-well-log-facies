@@ -25,3 +25,7 @@ data/processed/*
 
 # Optional local secrets / env overrides
 .env
+
+# Personal study notes & interview prep (local only)
+docs/interview_defense_guide.md
+docs/roadmap.md
