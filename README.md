@@ -23,9 +23,9 @@
 
 | 阶段 | 核心内容 | 状态 |
 | :--- | :--- | :--- |
-| **阶段 0：项目搭台** | 搭建 Python 3.12 (`uv`) 环境、初始化仓库结构、接入并校验 FORCE 2020 官方数据集 | [x] 已完成（环境、骨架与真实测井数据就绪） |
-| **阶段 1：数据质控与成图** | 读取真实 `.las` 文件，统计曲线缺失与岩相分布，绘制单井综合测井柱状图与交会图 | [ ] 待开始 |
-| **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [ ] 待开始 |
+| **阶段 0：项目搭台** | 搭建 Python 3.12 (`uv`) 环境、初始化仓库结构、接入并校验 FORCE 2020 官方数据集 | [x] 已完成 |
+| **阶段 1：数据质控与成图** | 读取真实 `.las` 文件，统计曲线缺失与岩相分布，绘制单井综合测井柱状图与交会图 | [x] 已完成 |
+| **阶段 2：岩石物理与连井对比** | 计算 $V_{sh}$ 与孔隙度，开展多井连井地层/砂体对比与储层非均质性分析 | [ ] 下一步 |
 | **阶段 3：智能岩相识别与误差分析** | 按井交叉验证（GroupKFold），训练 RF/XGBoost，基于 SHAP 与地质原理解析误判 | [ ] 待开始 |
 | **阶段 4：成果整理与开源发布** | 撰写类期刊格式研究报告、整理高清图件与答辩 PPT（可选上线 Streamlit 交互 Demo） | [ ] 待开始 |
 
@@ -33,30 +33,54 @@
 
 ---
 
-## 三、仓库结构
+## 三、核心阶段成果预览（阶段 1）
+
+已完成 **118 口真实探井（1,431,383 条有效岩相标注采样点）** 的全量数据质控（QC）与经典测井成图：
+
+- **严重类不均衡**：泥页岩（Shale）占 **61.3%**（877,043 点），砂岩占 **14.5%**，砂泥互层占 **12.6%**，而白云岩（0.17%）、硬石膏（0.13%）与结晶基底（0.01%）极罕见——后续建模必须使用**非对称地质惩罚矩阵 + Macro-F1**，而非单纯看 Accuracy。
+- **典型工程质控发现**：`PEF`（光电吸收指数）有 **4.17%（36,857 点）大于 15 b/e**（最高达 383.13），主要受含**重晶石（Barite）钻井液**污染影响，而非真实地层岩性信号，阶段 2/3 需针对性清洗或截断。
+- **示范井 `15/9-14` 深部目的层特征清晰**：2676–3576 m 完整揭露 Rogaland、Shetland（白垩/灰岩低伽马段）、Cromer Knoll、Viking（典型高伽马暗色泥岩盖层/烃源岩段）至 Vestland（主力砂岩/砂泥互层储层段）。
+
+![FORCE 2020 测井数据集全局质控与特征概览](figures/01_dataset_qc_overview.png)
+
+![15/9-14 井深部目的层综合测井柱状图放大](figures/02b_well_15_9_14_reservoir_zoom.png)
+
+![FORCE 2020 主要岩相经典岩石物理三联交会图](figures/03_petrophysical_crossplots.png)
+
+---
+
+## 四、仓库结构
 
 ```text
 north-sea-well-log-facies/
-├── README.md                 # 项目主页：研究背景、路线图、复现指南与数据引用
+├── README.md                 # 项目主页：研究背景、路线图、成果图展示与复现指南
 ├── LICENSE                   # 代码开源协议（MIT）
 ├── pyproject.toml            # Python 项目配置（Requires Python 3.12）
 ├── requirements.txt          # 依赖包清单
 ├── .python-version           # 固定 Python 版本 3.12
 ├── data/
 │   ├── raw/                  # 原始 FORCE 2020 数据（不提交至 Git，由脚本自动下载）
-│   └── processed/            # 清洗与特征工程后的中间数据（不提交至 Git）
-├── notebooks/                # 分阶段分析与学习 Jupyter Notebook
-├── src/                      # 可复用的 Python 模块
+│   └── processed/            # 清洗缓存（well_summary.csv / all_wells_labeled.pkl，不提交至 Git）
+├── notebooks/
+│   └── 01_data_qc_and_eda.ipynb   # 阶段 1：全局 QC、岩相分布、单井图与交会图分析
+├── src/
 │   ├── __init__.py
+│   ├── config.py             # 路径、岩相配色字典、QC 阈值与 Matplotlib 样式
+│   ├── data_loader.py        # LAS 解析、NPD 地层挂载、惩罚矩阵读取与缓存构建
+│   ├── plotting.py           # 出版级质控图、6 道单井综合柱状图与三联交会图
 │   └── download_data.py      # 从 Zenodo 官方源自动下载并解压 FORCE 2020 数据
-├── figures/                  # 高清成果图件（可直接用于 README 与汇报 PPT）
+├── figures/
+│   ├── 01_dataset_qc_overview.png
+│   ├── 02_well_15_9_14_composite_log.png
+│   ├── 02b_well_15_9_14_reservoir_zoom.png
+│   └── 03_petrophysical_crossplots.png
 └── docs/
     └── roadmap.md            # 分阶段科研与 Python 学习路线
 ```
 
 ---
 
-## 四、快速开始（复现环境）
+## 五、快速开始（复现环境）
 
 本项目使用 [`uv`](https://docs.astral.sh/uv/) 管理 Python 3.12 虚拟环境，避免系统多版本 Python 冲突。
 
@@ -97,7 +121,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ---
 
-## 五、数据来源、授权与引用
+## 六、数据来源、授权与引用
 
 本仓库**不包含**任何涉密数据，也不直接打包上传大体积原始 `.las` 文件。所有原始测井与岩相标定数据均来自公开科研数据集 **FORCE 2020**：
 
