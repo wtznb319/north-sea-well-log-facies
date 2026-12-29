@@ -4,6 +4,18 @@
 
 ---
 
+## [v2.2.1-shetland-ranking-audit] - 2026-12-29（`SHETLAND GP.` 等误报对齐与排序能力补充复核）
+
+> **边界说明**：不重训任何模型、不改动 V1.0 与 V2.1.1 产物、不推送 GitHub。本轮将经核验的 `shetland_review.py` 等误报回放诊断及扩展审计（分数分布、重点井恢复、34 口含砂井排序、`FORCE` 惩罚变化与分折统计）正式整合进仓库；明确标注对齐误报上限使用了验证折真实标签 `y`，属观察性事后诊断（非可部署阈值）。
+
+### 新增（Added）
+- `src/shetland_ranking_audit.py`：回放已落盘的 `xgb_D_fold{0..4}` 与 `xgb_geo_fold{0..4}`（`device="cpu"` 与 CUDA 核验差异 `0.000e+00`，`argmax` 与 `oof_ablation_v2_2.parquet` 逐点一致），生成 `data/processed/v2_2/shetland_matched_fp_comparison_v2_2.csv`（40×11，与独立复核 `shetland_comparison.csv` 全部指标误差 `<= 3e-8`）及 `shetland_ranking_audit_summary_v2_2.json`；核心发现：对齐 `FP=10,931` 后 `E`（分差）TP 由 `304` 恢复至 `853`（工作点偏移解释原 `−665` 差距中的 `82.6%`），`E@10931` 惩罚代价 `0.5813` 仍优于 `D_argmax`（`0.6364`），且折 1–4 均 `E > D`，仅折 0（含 `25/10-10` 与 `34/2-4`）`D` 占优。
+- `src/plotting_v2_2.py`：新增 `plot_10_shetland_matched_fp_diagnostic()` 并输出 `figures/v2_2/10_shetland_matched_fp_and_fold_ranking.png`（双联图：合并等误报对比 + 分折 `FPR ≈ 1%` 对比）。
+- `tests/test_v2_2_ablation.py`：新增 2 项 V2.2.1 单元测试并更新图件数校验（`9 → 10`），全套回归测试 **`27 passed, 1 warning in 15.55s`**。
+- `docs/v2_2_ablation_and_shetland_report.md`：在执行摘要、§6.3、§10.1–10.3 正式纳入 V2.2.1 等误报对齐、分折异质性、重点井恢复、34 口含砂井排序及方法学局限说明。
+
+---
+
 ## [v2.2-ablation-shetland] - 2026-12-29（地质上下文特征消融与 `SHETLAND GP.` 局部砂岩漏判研究）
 
 > **边界说明**：不新增机器学习算法、不调参、不重新训练 `A`/`E` 基准模型；严格复用 V2.1.1 监督特征表、五折井划分与已存 `A`/`E` OOF，仅新增训练 `B`/`C`/`D`。所有产物独立存放于 `data/processed/v2_2/` 与 `figures/v2_2/`，完整保留 V1.0 与 V2.1.1 历史成果。详见 [docs/v2_2_ablation_and_shetland_report.md](docs/v2_2_ablation_and_shetland_report.md)。

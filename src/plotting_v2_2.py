@@ -472,6 +472,135 @@ def plot_09_per_group_delta_d_to_e(per_group_df: pd.DataFrame, out_path: Path) -
     _save(fig, out_path)
 
 
+def plot_10_shetland_matched_fp_diagnostic(
+    comp_df: pd.DataFrame,
+    summary: dict[str, object],
+    out_path: Path,
+) -> None:
+    """Plot V2.2.1 SHETLAND matched-FP Recall comparison (pooled + per-fold FPR=1%)."""
+    configure_matplotlib_style()
+    fig, axes = plt.subplots(
+        1, 2, figsize=(15.4, 6.4), gridspec_kw={"width_ratios": [1.15, 1.0], "wspace": 0.22}
+    )
+    fig.subplots_adjust(top=0.81, bottom=0.20, left=0.06, right=0.97)
+    fig.suptitle(
+        "SHETLAND GP. 等误报对齐与分折排序诊断（D 无GROUP vs E 含GROUP）",
+        fontsize=14.2,
+        fontweight="bold",
+        y=0.945,
+    )
+
+    # Panel (a): Pooled matched-FP Recall (%) at FP=2,570 and FP=10,931
+    ax = axes[0]
+    pooled = comp_df[(comp_df["范围"] == "全部折合并") & (comp_df["误报上限"].notna())].copy()
+    pooled["limit_int"] = pooled["误报上限"].astype(int)
+
+    budgets = [2570, 10931]
+    centers = np.array([0.0, 1.15])
+    w = 0.20
+    series_specs = [
+        ("D", "砂岩分数", "D: 砂岩概率", "#5DADE2", "#1F618D", -1.5 * w),
+        ("D", "砂岩与最强竞争类分差", "D: 分差 (10,931=argmax)", "#F39C12", "#7E5109", -0.5 * w),
+        ("E", "砂岩分数", "E: 砂岩概率", "#E59866", "#935116", 0.5 * w),
+        ("E", "砂岩与最强竞争类分差", "E: 分差 (2,570=argmax)", "#C0392B", "#641E16", 1.5 * w),
+    ]
+    for model, rule, label, fc, ec, offset in series_specs:
+        vals = []
+        tps = []
+        for b in budgets:
+            row = pooled[(pooled["模型"] == model) & (pooled["规则"] == rule) & (pooled["limit_int"] == b)].iloc[0]
+            vals.append(float(row["召回率"]) * 100.0)
+            tps.append(int(row["正确识别砂岩"]))
+        bars = ax.bar(centers + offset, vals, width=w * 0.92, color=fc, edgecolor=ec, lw=0.7, label=label)
+        for bar, v, tp in zip(bars, vals, tps):
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                v + 0.55,
+                f"{v:.1f}%\n({tp})",
+                ha="center",
+                va="bottom",
+                fontsize=7.1,
+                fontweight="bold",
+                color=ec,
+            )
+
+    ax.set_xticks(centers)
+    ax.set_xticklabels(
+        ["FP = 2,570\n(FPR = 0.84%, 对齐 E 默认)", "FP = 10,931\n(FPR = 3.59%, 对齐 D 默认)"],
+        fontsize=8.9,
+        fontweight="bold",
+    )
+    ax.set_ylabel("SHETLAND 内部砂岩召回率 Recall (%)", fontsize=10)
+    ax.set_ylim(0, 36.5)
+    ax.set_title("(a) 全部折合并等误报召回率对比（真砂岩 3,615）", fontsize=11.1, fontweight="bold", pad=10)
+    ax.legend(loc="upper left", ncol=2, fontsize=7.8, frameon=True)
+
+    # Panel (b): Per-fold FPR=1.0% matched-FP Recall (%) using margin rule
+    ax2 = axes[1]
+    fold_stats = {int(d["fold"]): d for d in summary["fold_stats"]}  # type: ignore[index]
+    fold_ids = sorted(fold_stats.keys())
+    fx = np.arange(len(fold_ids))
+    wf = 0.36
+    d_recs, d_tps, e_recs, e_tps = [], [], [], []
+    for k in fold_ids:
+        sub_f = comp_df[(comp_df["范围"] == f"折{k}") & (comp_df["规则"] == "砂岩与最强竞争类分差")]
+        rd = sub_f[sub_f["模型"] == "D"].iloc[0]
+        re = sub_f[sub_f["模型"] == "E"].iloc[0]
+        d_recs.append(float(rd["召回率"]) * 100.0)
+        d_tps.append(int(rd["正确识别砂岩"]))
+        e_recs.append(float(re["召回率"]) * 100.0)
+        e_tps.append(int(re["正确识别砂岩"]))
+
+    ax2.axvspan(-0.48, 0.48, color="#FADBD8", alpha=0.45, zorder=0, label="折0 (含25/10-10与34/2-4)")
+    bd = ax2.bar(fx - wf / 2, d_recs, width=wf, color="#F39C12", edgecolor="#7E5109", lw=0.7, label="D: 分差 (无GROUP)", zorder=3)
+    be = ax2.bar(fx + wf / 2, e_recs, width=wf, color="#C0392B", edgecolor="#641E16", lw=0.7, label="E: 分差 (含GROUP)", zorder=3)
+    for bars, tps, ec in ((bd, d_tps, "#7E5109"), (be, e_tps, "#641E16")):
+        for bar, tp in zip(bars, tps):
+            v = bar.get_height()
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2,
+                v + 0.6,
+                f"{v:.1f}%\n({tp})",
+                ha="center",
+                va="bottom",
+                fontsize=7.2,
+                fontweight="bold",
+                color=ec,
+            )
+
+    f_labels = [
+        f"折{k}\n(砂岩={int(fold_stats[k]['n_true_sand'])})"
+        for k in fold_ids
+    ]
+    ax2.set_xticks(fx)
+    ax2.set_xticklabels(f_labels, fontsize=8.8, fontweight="bold")
+    ax2.set_ylim(0, 39.5)
+    ax2.set_ylabel("折内砂岩召回率 Recall (%)", fontsize=10)
+    ax2.set_title("(b) 分折 FPR ≈ 1.0% 对齐对比（折1–4 均 E > D）", fontsize=11.1, fontweight="bold", pad=10)
+    ax2.legend(loc="upper right", fontsize=7.9, frameon=True)
+
+    gap = summary["pooled_gap_decomposition_at_fp10931"]  # type: ignore[index]
+    pen = summary["force_penalty_comparison"]  # type: ignore[index]
+    share_pct = float(gap["operating_point_shift_share"]) * 100.0
+    fig.text(
+        0.5,
+        0.032,
+        (
+            f"注：观察性事后诊断（利用验证折真实标签对齐误报上限，非可部署阈值）。"
+            f"对齐 FP=10,931 后，D→E 差距由 {int(gap['raw_gap_E_minus_D'])} 缩至 "
+            f"{int(gap['residual_ranking_gap_E_minus_D'])}（工作点偏移占 {share_pct:.1f}%）；"
+            f"E 惩罚代价 ({float(pen['E_shifted_to_FP10931_mean_penalty']):.4f}) 仍优于 D ({float(pen['D_argmax_mean_penalty']):.4f})。"
+        ),
+        ha="center",
+        va="center",
+        fontsize=8.3,
+        color="#2C3E50",
+        bbox={"boxstyle": "round,pad=0.38", "facecolor": "#F8F9F9", "edgecolor": "#BDC3C7", "lw": 0.7},
+    )
+
+    _save(fig, out_path)
+
+
 def generate_all_v2_2_figures(
     summary_df: pd.DataFrame,
     per_lith_df: pd.DataFrame,

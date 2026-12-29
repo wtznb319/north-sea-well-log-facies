@@ -117,4 +117,84 @@ def test_v2_2_persisted_oof_models_and_figures_integrity() -> None:
             assert (V2_2_MODELS_DIR / f"xgb_{g}_fold{k}_meta.json").exists()
 
     pngs = sorted(V2_2_FIGURES_DIR.glob("*.png"))
-    assert len(pngs) == 9
+    assert len(pngs) == 10
+
+
+def test_sandstone_margin_matches_argmax_and_strict_fp_budget_hand_calculated() -> None:
+    """Margin > 0 must match argmax==sandstone, and strict FP budget must not split boundary ties."""
+    from src.shetland_ranking_audit import apply_strict_fp_budget, compute_sandstone_margin
+
+    # Columns: [shale, sandstone, limestone] -> sand_col = 1
+    probs = np.array(
+        [
+            [0.20, 0.55, 0.25],  # sand wins: margin = +0.30
+            [0.45, 0.40, 0.15],  # shale wins: margin = -0.05
+            [0.10, 0.45, 0.45],  # exact tie with limestone: margin = 0.00
+            [0.30, 0.60, 0.10],  # sand wins: margin = +0.30
+        ],
+        dtype=np.float64,
+    )
+    margins = compute_sandstone_margin(probs, sand_col=1)
+    np.testing.assert_allclose(margins, [0.30, -0.05, 0.00, 0.30], atol=1e-12)
+    # On non-tied rows, margin > 0 is strictly equivalent to argmax == sand_col
+    non_tie = [0, 1, 3]
+    assert list(margins[non_tie] > 0.0) == [True, False, True]
+    assert list(probs[non_tie].argmax(axis=1) == 1) == [True, False, True]
+    # On exact tie (index 2), margin == 0.0 exactly (argmax picks first index)
+    assert math.isclose(float(margins[2]), 0.0, abs_tol=1e-12)
+    assert int(probs[2].argmax()) == 1
+
+    # Boundary-tie safety: negatives sorted desc = [0.8, 0.5, 0.5, 0.1]
+    # limit=1 -> negative[1]=0.5 -> strict '>' selects only 0.8 (actual_fp=1 <= 1, never splits 0.5 tie)
+    scores = np.array([0.9, 0.8, 0.5, 0.5, 0.1], dtype=np.float64)
+    y_true = np.array([True, False, False, False, False])
+    pred, thr = apply_strict_fp_budget(scores, y_true, limit=1)
+    assert math.isclose(thr, 0.5, rel_tol=1e-12)
+    assert int((pred & ~y_true).sum()) == 1
+    assert int((pred & y_true).sum()) == 1
+
+
+def test_shetland_matched_fp_persisted_csv_and_summary_integrity() -> None:
+    """Verify V2.2.1 matched-FP CSV, JSON summary invariants, and Figure 10 exist."""
+    import json
+    from src.shetland_ranking_audit import (
+        MATCHED_FP_CSV_PATH,
+        MATCHED_FP_FIG_PATH,
+        RANKING_AUDIT_JSON_PATH,
+    )
+
+    assert MATCHED_FP_CSV_PATH.exists(), f"Missing {MATCHED_FP_CSV_PATH}"
+    assert RANKING_AUDIT_JSON_PATH.exists(), f"Missing {RANKING_AUDIT_JSON_PATH}"
+    assert MATCHED_FP_FIG_PATH.exists(), f"Missing {MATCHED_FP_FIG_PATH}"
+
+    df = pd.read_csv(MATCHED_FP_CSV_PATH)
+    assert df.shape == (40, 11)
+    bounded = df[df["误报上限"].notna()]
+    assert (bounded["实际误报"] <= bounded["误报上限"]).all()
+
+    pooled = df[df["范围"] == "全部折合并"]
+    d_arg = pooled[(pooled["模型"] == "D") & (pooled["规则"] == "12类最高分")].iloc[0]
+    e_arg = pooled[(pooled["模型"] == "E") & (pooled["规则"] == "12类最高分")].iloc[0]
+    e_m_10931 = pooled[
+        (pooled["模型"] == "E")
+        & (pooled["规则"] == "砂岩与最强竞争类分差")
+        & (pooled["误报上限"] == 10931)
+    ].iloc[0]
+    assert int(d_arg["正确识别砂岩"]) == 969 and int(d_arg["实际误报"]) == 10931
+    assert int(e_arg["正确识别砂岩"]) == 304 and int(e_arg["实际误报"]) == 2570
+    assert int(e_m_10931["正确识别砂岩"]) == 853 and int(e_m_10931["实际误报"]) == 10931
+
+    summary = json.loads(RANKING_AUDIT_JSON_PATH.read_text(encoding="utf-8"))
+    for key in (
+        "methodological_note",
+        "pooled_gap_decomposition_at_fp10931",
+        "score_distributions",
+        "focus_well_recovery",
+        "sand_wells_34_ranking",
+        "force_penalty_comparison",
+        "fold_stats",
+    ):
+        assert key in summary
+    pen = summary["force_penalty_comparison"]
+    assert pen["E_argmax_mean_penalty"] < pen["E_shifted_to_FP10931_mean_penalty"] < pen["D_argmax_mean_penalty"]
+    assert len(summary["fold_stats"]) == 5
